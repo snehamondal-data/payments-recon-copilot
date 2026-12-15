@@ -1,0 +1,14 @@
+# Build context for docker/mcp.Dockerfile. Keys, settings and data never reach the Docker daemon.
+secrets/
+*.p8
+*.pem
+.env
+.env.*
+data/
+.venv/
+.git/
+airflow/
+dbt/
+evals/
+tests/
+tenant_data/

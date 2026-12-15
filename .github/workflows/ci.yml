@@ -1,0 +1,44 @@
+name: CI
+
+# Runs on every push and pull request. Offline tests only: the Kafka, Snowflake, Databricks and
+# paid-API tests are marked and skipped by default, so CI needs no credentials.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+      - name: Test count must not drop
+        # Agents (and people) sometimes get to green by deleting or skipping tests. Fail if the
+        # number of collected tests falls below the floor. Raise MIN_TESTS when you add tests.
+        env:
+          MIN_TESTS: "422"
+        run: |
+          n=$(python -m pytest --collect-only -q | tail -1 | grep -oE '^[0-9]+')
+          echo "collected $n tests (floor $MIN_TESTS)"
+          test "$n" -ge "$MIN_TESTS"
+      - name: Run tests
+        run: python -m pytest -q
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # scan the whole history, not just the last commit
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

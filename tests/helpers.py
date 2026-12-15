@@ -15,6 +15,7 @@ from recon.generator.ground_truth import write_ground_truth
 from recon.generator.scenario import Scenario
 from recon.loader.schema import ensure_schema
 from recon.loader.sink import RawMessage, Sink, load_fx_rates
+from recon.tenancy import ensure_tenant
 from recon.warehouse import DuckDBClient
 
 DBT_DIR = Path(__file__).resolve().parents[1] / "dbt"
@@ -49,13 +50,14 @@ def load_all(sink: Sink, raws: list[RawMessage], batch_size: int = 500):
     return [sink.process(raws[i:i + batch_size]) for i in range(0, len(raws), batch_size)]
 
 
-def build_recon_warehouse(scenario: Scenario, tmp: Path) -> tuple[Path, Path, dict]:
+def build_recon_warehouse(scenario: Scenario, tmp: Path, tenant_id: str = "tallyline") -> tuple[Path, Path, dict]:
     """Load the scenario (no Kafka needed) and run `dbt build`. Returns warehouse, ground truth, run results."""
     warehouse_path, ground_truth_path = tmp / "warehouse.duckdb", tmp / "ground_truth.duckdb"
     write_ground_truth(ground_truth_path, scenario)
     write_fx_csv(tmp / "fx.csv", scenario.fx_rates)
     wh = DuckDBClient(warehouse_path)
     ensure_schema(wh)
+    ensure_tenant(wh, tenant_id)
     load_fx_rates(wh, read_fx_csv(tmp / "fx.csv"))
     load_all(Sink(wh, FakeDLQ()), as_raw_messages(scenario))
     wh.close()

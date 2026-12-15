@@ -1,4 +1,6 @@
-"""The agent's tools over MCP (Slice 9c): McpBackend starts `python -m recon.mcp_server` over stdio.
+"""The agent's tools over MCP (Slice 9c): McpBackend starts `python -m recon.mcp_server` over stdio, or,
+when MCP_URL is set (Slice 10), connects to the server's own container over HTTP with MCP_AUTH_TOKEN and the
+as-of date in a header. In HTTP mode this process passes the server no settings and no key paths.
 
 The agent loop stays synchronous. The async MCP client runs in an anyio blocking portal, an event loop in
 one background thread: start() enters one client session through it, every call is a portal.call, and
@@ -28,6 +30,8 @@ import anyio
 from anyio.from_thread import start_blocking_portal
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
 
 from recon.config import Settings
 from recon.copilot.backend import BackendUnavailable, ToolResult
@@ -61,8 +65,17 @@ class McpBackend:
         """command replaces `python -m recon.mcp_server` (the failure tests use small stand-in servers)."""
         self.timeout_s = settings.copilot_mcp_timeout_s
         self.hide_reason_code = settings.copilot_hide_reason_code  # enforced by the server; recorded here
-        command = list(command or [sys.executable, "-m", "recon.mcp_server"])
-        self.params = StdioServerParameters(command=command[0], args=command[1:], env=server_env(settings))
+        self.url = settings.mcp_url
+        if self.url:
+            if not settings.mcp_auth_token:
+                raise ValueError("MCP_URL is set but MCP_AUTH_TOKEN is empty")
+            self.headers = {"Authorization": f"Bearer {settings.mcp_auth_token}"}
+            if settings.copilot_as_of is not None:
+                self.headers["X-Recon-As-Of"] = settings.copilot_as_of.isoformat()
+            self.params = None
+        else:
+            command = list(command or [sys.executable, "-m", "recon.mcp_server"])
+            self.params = StdioServerParameters(command=command[0], args=command[1:], env=server_env(settings))
         self._portal_cm = self._client_cm = None
         self._portal = self._client = None
         self._tools: list[dict[str, Any]] = []
@@ -82,9 +95,13 @@ class McpBackend:
             # The session's task group must enter and exit in one task, so the portal hosts it in its own.
             # Its read timeout bounds the handshake; each call below has its own deadline as well.
             # The server's stderr goes to a file, so a refusal to start can be reported with its reason.
-            self._stderr = tempfile.TemporaryFile("w+", encoding="utf-8")
+            if self.url:
+                transport = streamable_http_client(self.url, http_client=create_mcp_http_client(headers=self.headers))
+            else:
+                self._stderr = tempfile.TemporaryFile("w+", encoding="utf-8")
+                transport = stdio_client(self.params, errlog=self._stderr)
             self._client_cm = self._portal.wrap_async_context_manager(
-                Client(stdio_client(self.params, errlog=self._stderr), read_timeout_seconds=self.timeout_s))
+                Client(transport, read_timeout_seconds=self.timeout_s))
             self._client = self._client_cm.__enter__()
             listed = self._portal.call(self._timed, self._client.list_tools)
             self._tools = [{"name": t.name, "description": t.description, "input_schema": t.input_schema}

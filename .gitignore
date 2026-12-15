@@ -43,3 +43,6 @@ logs/
 # Snowflake key pairs and rendered setup SQL (never commit)
 secrets/
 *.p8
+
+# Per-client data (Slice 11): every client other than the first keeps its warehouse here
+tenant_data/

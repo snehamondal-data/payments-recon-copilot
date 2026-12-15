@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None, *, settings: Settings | None = None,
             # reads through the backend only.
             backend = make_backend(settings, warehouse)
             backend.start()
-            copilot = Copilot(factory(settings), None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls,
+            copilot = Copilot(factory(settings), None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls, company=settings.tenant_name,
                                                                         timeout_s=settings.copilot_timeout_s),
                               backend=backend)
             ids = ([r["exception_id"] for r in warehouse.queue() if store.latest_proposal(r["exception_id"]) is None]

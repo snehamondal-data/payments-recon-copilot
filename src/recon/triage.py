@@ -5,8 +5,9 @@ proposed_by = scheduled_triage with the DAG run ID, and a human approves, reject
 What the recon_triage DAG (airflow/dags/recon_triage.py) runs for each as-of date recon_daily snapshotted:
 1. List the date's exceptions from its snapshot (marts.recon_exceptions_daily), not the live marts, which
    may already hold a later date: new since the previous date first, then the oldest.
-2. Start one MCP server pinned to that date (COPILOT_AS_OF). The agent reads only through it, as the agent
-   identity; this process reads the snapshot and writes the copilot store as the loader.
+2. Connect the agent to the MCP server pinned to that date (COPILOT_AS_OF): over HTTP to its own container
+   when MCP_URL is set (Airflow, Slice 10), otherwise a stdio subprocess. The agent reads only through it,
+   as the agent identity; this process reads the snapshot and writes the copilot store as the loader.
 3. Skip every exception that already has a diagnosis for the same content hash, prompt version and model,
    so re-running a date proposes nothing. A changed exception (say, a second problem detected later) has a
    new hash and is triaged again. Fallbacks don't count: an infrastructure failure is retried next run.
@@ -130,7 +131,7 @@ def triage_date(as_of: date, *, settings: Settings, reader: WarehouseClient, sto
                            "proposals": []}
     backend.start()
     try:
-        copilot = Copilot(client, None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls,
+        copilot = Copilot(client, None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls, company=settings.tenant_name,
                                                     timeout_s=settings.copilot_timeout_s), backend=backend)
         done = store.proposal_keys(prompt_version=PROMPT_VERSION, model=client.model)
         todo: list[tuple[str, dict[str, Any] | None]] = []

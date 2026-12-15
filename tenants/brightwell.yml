@@ -1,0 +1,9 @@
+# The second client (Slice 11): onboarded with this file only. Fictional company, synthetic data.
+# Its own data folder, Kafka topics, Snowflake database, users, roles, keys (secrets/brightwell/) and MCP port.
+tenant_id: brightwell
+display_name: Brightwell
+seed: 7
+topic_prefix: "brightwell."
+data_dir: tenant_data/brightwell
+snowflake_database: RECON_BRIGHTWELL
+mcp_port: 8766

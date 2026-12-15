@@ -1,0 +1,44 @@
+[
+  {
+    "tenant_id": "tallyline",
+    "display_name": "Tallyline",
+    "daily_dag_id": "recon_daily",
+    "triage_dag_id": "recon_triage",
+    "snapshot_asset": "recon_daily_snapshot",
+    "consumer_group": "recon-airflow-loader",
+    "mcp_token_env": "MCP_AUTH_TOKEN",
+    "env": {
+      "TENANT_ID": "tallyline",
+      "TENANT_NAME": "Tallyline",
+      "TOPIC_PREFIX": "",
+      "SNOWFLAKE_DATABASE": "RECON",
+      "SNOWFLAKE_LOADER_USER": "RECON_LOADER",
+      "SNOWFLAKE_LOADER_ROLE": "RECON_LOADER_ROLE",
+      "SNOWFLAKE_LOADER_KEY_PATH": "/opt/recon/secrets/recon_loader_rsa_key.p8",
+      "SNOWFLAKE_AGENT_USER": "RECON_AGENT",
+      "SNOWFLAKE_AGENT_ROLE": "RECON_AGENT_ROLE",
+      "MCP_URL": "http://recon-mcp:8765/mcp"
+    }
+  },
+  {
+    "tenant_id": "brightwell",
+    "display_name": "Brightwell",
+    "daily_dag_id": "recon_daily_brightwell",
+    "triage_dag_id": "recon_triage_brightwell",
+    "snapshot_asset": "recon_daily_snapshot_brightwell",
+    "consumer_group": "recon-airflow-loader-brightwell",
+    "mcp_token_env": "MCP_AUTH_TOKEN_BRIGHTWELL",
+    "env": {
+      "TENANT_ID": "brightwell",
+      "TENANT_NAME": "Brightwell",
+      "TOPIC_PREFIX": "brightwell.",
+      "SNOWFLAKE_DATABASE": "RECON_BRIGHTWELL",
+      "SNOWFLAKE_LOADER_USER": "RECON_BRIGHTWELL_LOADER",
+      "SNOWFLAKE_LOADER_ROLE": "RECON_BRIGHTWELL_LOADER_ROLE",
+      "SNOWFLAKE_LOADER_KEY_PATH": "/opt/recon/secrets/brightwell/recon_loader_rsa_key.p8",
+      "SNOWFLAKE_AGENT_USER": "RECON_BRIGHTWELL_AGENT",
+      "SNOWFLAKE_AGENT_ROLE": "RECON_BRIGHTWELL_AGENT_ROLE",
+      "MCP_URL": "http://recon-mcp-brightwell:8765/mcp"
+    }
+  }
+]

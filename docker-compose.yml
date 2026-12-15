@@ -49,14 +49,80 @@ services:
       - |
         set -euo pipefail
         bin=/opt/kafka/bin/kafka-topics.sh
-        for t in processor.events bank.settlements ledger.entries; do
-          $$bin --bootstrap-server kafka:19092 --create --if-not-exists --topic $$t \
-            --partitions 3 --replication-factor 1 --config retention.ms=-1
+        # One set of topics per client (Slice 11): "" is Tallyline, then each tenants/*.yml topic_prefix.
+        for prefix in "" brightwell.; do
+          for t in processor.events bank.settlements ledger.entries; do
+            $$bin --bootstrap-server kafka:19092 --create --if-not-exists --topic $${prefix}$$t \
+              --partitions 3 --replication-factor 1 --config retention.ms=-1
+          done
+          $$bin --bootstrap-server kafka:19092 --create --if-not-exists --topic $${prefix}dlq \
+            --partitions 1 --replication-factor 1 --config retention.ms=-1
         done
-        $$bin --bootstrap-server kafka:19092 --create --if-not-exists --topic dlq \
-          --partitions 1 --replication-factor 1 --config retention.ms=-1
         $$bin --bootstrap-server kafka:19092 --list
     restart: "no"
 
+  # The MCP server in its own container (Slice 10): `make mcp-up`. Only the agent's key is mounted, and the
+  # server refuses to start if any other key is readable. Airflow's scheduler reaches it over this network
+  # at http://recon-mcp:8765/mcp with MCP_AUTH_TOKEN. Not started by `make up` (profile "mcp"). Missing settings
+  # are left empty on purpose: the server itself refuses to start without a token of 32+ characters.
+  mcp:
+    profiles: ["mcp"]
+    build:
+      context: .
+      dockerfile: docker/mcp.Dockerfile
+    container_name: recon-mcp
+    environment:
+      TENANT_ID: tallyline
+      TENANT_NAME: Tallyline
+      WAREHOUSE_ENGINE: snowflake
+      SNOWFLAKE_ACCOUNT: ${SNOWFLAKE_ACCOUNT:-}
+      SNOWFLAKE_WAREHOUSE: ${SNOWFLAKE_WAREHOUSE:-RECON_WH}
+      SNOWFLAKE_DATABASE: ${SNOWFLAKE_DATABASE:-RECON}
+      SNOWFLAKE_AGENT_USER: ${SNOWFLAKE_AGENT_USER:-RECON_AGENT}
+      SNOWFLAKE_AGENT_ROLE: ${SNOWFLAKE_AGENT_ROLE:-RECON_AGENT_ROLE}
+      SNOWFLAKE_AGENT_KEY_PATH: /run/keys/recon_agent_rsa_key.p8
+      # Never mounted here. The server checks on every start that this path does not exist.
+      SNOWFLAKE_LOADER_KEY_PATH: /run/keys/recon_loader_rsa_key.p8
+      COPILOT_HIDE_REASON_CODE: ${COPILOT_HIDE_REASON_CODE:-false}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      MCP_ACCESS_LOG: /var/log/recon_mcp/mcp_access.jsonl
+    volumes:
+      - ./secrets/recon_agent_rsa_key.p8:/run/keys/recon_agent_rsa_key.p8:ro
+      - mcp-logs:/var/log/recon_mcp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # Brightwell's own MCP server (Slice 11): only Brightwell's agent key, its own token, its own database.
+  mcp-brightwell:
+    profiles: ["mcp"]
+    build:
+      context: .
+      dockerfile: docker/mcp.Dockerfile
+    container_name: recon-mcp-brightwell
+    environment:
+      TENANT_ID: brightwell
+      TENANT_NAME: Brightwell
+      WAREHOUSE_ENGINE: snowflake
+      SNOWFLAKE_ACCOUNT: ${SNOWFLAKE_ACCOUNT:-}
+      SNOWFLAKE_WAREHOUSE: ${SNOWFLAKE_WAREHOUSE:-RECON_WH}
+      SNOWFLAKE_DATABASE: RECON_BRIGHTWELL
+      SNOWFLAKE_AGENT_USER: RECON_BRIGHTWELL_AGENT
+      SNOWFLAKE_AGENT_ROLE: RECON_BRIGHTWELL_AGENT_ROLE
+      SNOWFLAKE_AGENT_KEY_PATH: /run/keys/recon_agent_rsa_key.p8
+      # Never mounted here. The server checks on every start that this path does not exist.
+      SNOWFLAKE_LOADER_KEY_PATH: /run/keys/recon_loader_rsa_key.p8
+      COPILOT_HIDE_REASON_CODE: ${COPILOT_HIDE_REASON_CODE:-false}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN_BRIGHTWELL:-}
+      MCP_ACCESS_LOG: /var/log/recon_mcp/mcp_access.jsonl
+    volumes:
+      - ./secrets/brightwell/recon_agent_rsa_key.p8:/run/keys/recon_agent_rsa_key.p8:ro
+      - mcp-logs-brightwell:/var/log/recon_mcp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
 volumes:
   kafka-data:
+  mcp-logs:
+  mcp-logs-brightwell:

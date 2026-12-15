@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -62,6 +62,13 @@ class Settings:
     copilot_mcp_timeout_s: float = 30.0  # per MCP call, and for the server to start
     # Pin the exception queue to one as-of date's snapshot (scheduled triage); None reads the live marts.
     copilot_as_of: date | None = None
+    # The client this process works for (Slice 11): tenants/<TENANT_ID>.yml. Tallyline is the first one.
+    tenant_id: str = "tallyline"
+    tenant_name: str = "Tallyline"
+    # MCP over HTTP (own container): the server's URL, and the shared token both sides read from .env.
+    # Empty URL: the agent starts the server itself over stdio, as before.
+    mcp_url: str = ""
+    mcp_auth_token: str = field(default="", repr=False)  # never printed with the settings
     # Scheduled triage (Slice 9d)
     triage_max_exceptions: int = 10
     triage_max_cost_usd: float = 0.50
@@ -109,6 +116,10 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         mcp_access_log=Path(env.get("MCP_ACCESS_LOG", "data/mcp_access.jsonl")),
         copilot_mcp_timeout_s=float(env.get("COPILOT_MCP_TIMEOUT_S", "30")),
         copilot_as_of=date.fromisoformat(env["COPILOT_AS_OF"]) if env.get("COPILOT_AS_OF") else None,
+        tenant_id=env.get("TENANT_ID", "tallyline"),
+        tenant_name=env.get("TENANT_NAME", "Tallyline"),
+        mcp_url=env.get("MCP_URL", ""),
+        mcp_auth_token=env.get("MCP_AUTH_TOKEN", ""),
         triage_max_exceptions=int(env.get("TRIAGE_MAX_EXCEPTIONS", "10")),
         triage_max_cost_usd=float(env.get("TRIAGE_MAX_COST_USD", "0.50")),
         triage_model_mode=env.get("TRIAGE_MODEL_MODE", "fake"),

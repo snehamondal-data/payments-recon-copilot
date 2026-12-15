@@ -66,7 +66,7 @@ def run_config(settings: Settings, *, model: str, mode: str, results_dir: Path, 
         backend.start()
         cases, _ = load_cases(settings.ground_truth_path, warehouse)
         copilot = Copilot(client or AnthropicModelClient(model, effort=settings.copilot_effort), None,
-                          AgentConfig(max_tool_calls=settings.copilot_max_tool_calls,
+                          AgentConfig(max_tool_calls=settings.copilot_max_tool_calls, company=settings.tenant_name,
                                       timeout_s=settings.copilot_timeout_s), backend=backend)
         for i, case in enumerate(cases[:limit] if limit else cases, start=1):
             if case.case_id in done:

@@ -15,9 +15,9 @@ alarms, and the results are identical on DuckDB and Snowflake. With the escalati
 code that forces escalation on ambiguous cases, there are 0 unsafe proposals on the 30 planted cases;
 on its own the model made 1, so that guarantee comes from the guard rail, not from the model. A harder
 test, with two problems on one payment, exposed a gap that is now fixed: across 35 planted cases
-there are 0 unsafe proposals, at the cost of 2 unnecessary escalations. The copilot's read-only tools
-are also exposed as an MCP server, and an Airflow workflow triages new exceptions into a human-approval
-queue. **All data is synthetic**, and
+there are 0 unsafe proposals, at the cost of 2 unnecessary escalations. The read-only tools also run as an MCP server in its own container, and a
+second client, Brightwell, runs on the same code from one config file with its own warehouse, identities,
+keys and server; an Airflow workflow triages new exceptions into a human-approval queue. **All data is synthetic**, and
 Kafka, Snowflake and Airflow run at project scale, not in production.
 
 ## Architecture
@@ -444,7 +444,9 @@ fixes and stopped with 30 left over, for $0.041.
   with no password, and tests probe every kind of write. New Snowflake users default to
   `DEFAULT_SECONDARY_ROLES = ('ALL')`, so a session quietly holds every role granted to the user; the
   role tests caught it, and every connection now runs `USE SECONDARY ROLES NONE` and refuses to continue
-  unless it holds exactly one role.
+  unless it holds exactly one role. Each client (Slice 11) has its own database, users, roles and keys, so
+  one client's agent role has no grant at all on another client's data, and the loader stamps every warehouse
+  with its client so a misconfigured server refuses to start instead of serving the wrong client.
 - **Scheduling the copilot, now that it only proposes (a reversal).** Until Slice 9 the copilot was
   deliberately never scheduled: it proposed only when a person ran it. Now `recon_triage` runs it after
   each daily snapshot. That is safe because the scheduled step can only propose: it writes proposals,
@@ -454,10 +456,16 @@ fixes and stopped with 30 left over, for $0.041.
   role only to list the date's exceptions and write proposals. Every call is audited, each run stops at
   `TRIAGE_MAX_EXCEPTIONS` and `TRIAGE_MAX_COST_USD`, re-running a date proposes nothing new, and if the
   model or the server fails, the case escalates to a person. So automating triage speeds up the queue
-  without taking the human out of the loop. Known limitation: the MCP server runs in the Airflow
-  scheduler container, where both Snowflake keys are mounted. Its startup checks limit it to
-  `RECON_AGENT`; full isolation (its own container with only the agent key, over authenticated HTTP) is
-  the next step.
+  without taking the human out of the loop. Until Slice 10 the MCP server ran inside the
+  Airflow scheduler container, next to the loader's key, held back only by its startup checks. Code checks are not a wall, so now (Slice 10) the agent's key and
+  the loader's key now live in different containers. `recon-mcp` holds only the agent key and serves the
+  six tools over HTTP; the scheduler holds only the loader key and reaches the server with a shared token
+  (`MCP_AUTH_TOKEN`), sending the as-of date in a header. The server refuses to start if the loader's key,
+  or any other private key, is readable in its container, or if the token is missing or short; a request
+  without the token gets 401. The image installs only what the server needs (no Kafka client, dbt or
+  Anthropic SDK), runs as a non-root user with all Linux capabilities dropped, and the build context
+  excludes `secrets/` and `.env`. The token proves the caller is the triage job, not who the end user is;
+  the read-only Snowflake role behind the server is what limits the data either way.
 
 ## How to run it
 
@@ -474,14 +482,17 @@ make test                 # the default suite: no Docker, no API calls, no Snowf
 ```
 
 - **Evals:** `python -m recon.evals estimate`, then `run` (costs API money; see [Results](#copilot-evals)).
-- **Tests:** the default suite is **389** tests (`make test`). Separately: **9** Airflow DAG tests
+- **Tests:** the default suite is **422** tests (`make test`). Separately: **11** Airflow DAG tests
   (`make airflow-test`, in the Astro container) and **37** opt-in tests: 35 on Snowflake
   (`make test-snowflake`), 1 that needs the Kafka broker and 1 that calls the API.
 - **Snowflake:** one-time setup in [Snowflake](#snowflake-slice-5), then `make parity` and `make test-snowflake`.
-- **MCP server:** `.venv/bin/python -m recon.mcp_server`, for an MCP client to start ([MCP server](#mcp-server-slice-9)). `COPILOT_TOOL_BACKEND=mcp` makes `diagnose` use it too; `make parity-mcp` compares the two paths (no API calls).
+- **Another client:** `make tenants` lists them and checks the walls; `eval "$(python -m recon.tenancy env brightwell)"`
+  points every command at Brightwell ([Clients](#clients-slice-11)).
+- **MCP server:** `.venv/bin/python -m recon.mcp_server`, for an MCP client to start ([MCP server](#mcp-server-slice-9)). In its own container for Airflow: `make mcp-token` (paste into `.env` as `MCP_AUTH_TOKEN`), then `make mcp-up`. `COPILOT_TOOL_BACKEND=mcp` makes `diagnose` use it too; `make parity-mcp` compares the two paths (no API calls).
 - **Airflow:** `make airflow-up`, then `make airflow-backfill` and `make airflow-report` ([airflow/README.md](airflow/README.md)).
 - **Settings:** environment variables, see [.env.example](.env.example).
 - **Operating it:** [docs/DISCOVERY.md](docs/DISCOVERY.md), [docs/ROLLOUT.md](docs/ROLLOUT.md), [docs/RUNBOOK.md](docs/RUNBOOK.md).
+- **On Databricks (design note, not built):** [docs/ON_DATABRICKS.md](docs/ON_DATABRICKS.md).
 
 ## How it works
 
@@ -900,7 +911,9 @@ access. The plan and its steps are in [docs/SLICE_9_SPEC.md](docs/SLICE_9_SPEC.m
   and input schemas are exactly the ones the agent sends the model, and every result is the same JSON
   text. It is built on the SDK's low-level server rather than FastMCP, because FastMCP would derive
   the schemas from function signatures instead.
-- **stdio only.** The client starts the server as a subprocess; no network port is opened.
+- **stdio, or HTTP in its own container.** Locally the client starts the server as a subprocess and no
+  port is opened. For Airflow it runs in `recon-mcp` over HTTP, with only the agent key (Slice 10, in
+  [Design decisions](#design-decisions)).
 - **Least privilege.** It opens the warehouse only as the agent: DuckDB read-only, or Snowflake as
   `RECON_AGENT` with `RECON_AGENT_ROLE` and secondary roles off. It refuses to start if given the
   loader's user, role or key, or a DuckDB file that is the ground truth (or contains its tables).
@@ -952,6 +965,50 @@ claude mcp add \
   recon-tools -- $PWD/.venv/bin/python -m recon.mcp_server
 ```
 
+### Clients (Slice 11)
+
+The same code serves more than one client, and nothing that holds data is shared. A client is one file in
+[tenants/](tenants/); Brightwell (fictional, seed 7) was onboarded with
+[tenants/brightwell.yml](tenants/brightwell.yml) and no code change.
+
+| Each client gets its own | Tallyline (first client) | Brightwell |
+|---|---|---|
+| Warehouse | `data/warehouse.duckdb`, Snowflake `RECON` | `tenant_data/brightwell/`, Snowflake `RECON_BRIGHTWELL` |
+| Agent identity (read-only) | `RECON_AGENT` / `RECON_AGENT_ROLE` | `RECON_BRIGHTWELL_AGENT` / `RECON_BRIGHTWELL_AGENT_ROLE` |
+| Loader identity | `RECON_LOADER` / `RECON_LOADER_ROLE` | `RECON_BRIGHTWELL_LOADER` / `RECON_BRIGHTWELL_LOADER_ROLE` |
+| Keys | `secrets/` | `secrets/brightwell/` |
+| Kafka topics | `processor.events`, ... | `brightwell.processor.events`, ... |
+| MCP server | `recon-mcp`, its own token | `recon-mcp-brightwell`, its own token |
+| Airflow DAGs | `recon_daily`, `recon_triage` | `recon_daily_brightwell`, `recon_triage_brightwell` |
+
+**How the walls are enforced, not just configured:**
+- `make tenants` (`python -m recon.tenancy check`) fails if two clients share a data folder (or one sits
+  inside another's), a database, a user, a role, a key folder, a topic prefix or a port. Its first run caught
+  Brightwell's data folder inside Tallyline's `data/`; it moved to `tenant_data/`.
+- The loader stamps each warehouse with its client (`ref.tenant`) and refuses to load into one stamped for
+  another. Each MCP server refuses to start on a warehouse not stamped for its own client, and runs only as
+  its own client's agent role.
+- On Snowflake, `python -m recon.tenancy snowflake-sql brightwell` renders `snowflake/setup.sql` for the client:
+  its own database, users and roles, with the agent's grants limited to SELECT on its own database. Only the
+  compute warehouse (`RECON_WH`) and its resource monitor are shared.
+- The agent's prompt names the client it works for; Tallyline's prompt text is unchanged.
+- 15 tests in `tests/copilot/test_tenants.py` build both clients' warehouses and check each wall, including
+  that Brightwell's agent cannot fetch a Tallyline record and that each server refuses the other's warehouse.
+
+**Airflow, one schedule per client.** `python -m recon.tenancy airflow-clients` turns `tenants/` into
+`airflow/include/clients.json` (names, paths and URLs; no keys or tokens), and the DAG files build one
+`recon_daily` and one `recon_triage` per client from it. Each task first switches its process to its own
+client: database, loader user and key, Kafka topics and consumer group, MCP container and token. The
+scheduler holds each client's loader key and no agent key. Each client's triage runs only on its own
+client's snapshot asset. A test fails if `clients.json` drifts from `tenants/`.
+
+**Onboarding a client:** add `tenants/<id>.yml`; `make tenants`; add its prefix to the Kafka topic list in
+`docker-compose.yml`; `make keys TENANT=<id>`; `python snowflake/render_setup.py <id>` and run the output in
+Snowsight; `python -m recon.tenancy airflow-clients`; mount its loader key in
+`airflow/docker-compose.override.yml` and add its MCP service to `docker-compose.yml`; then run the generator
+with its env (`python -m recon.generator`, not `make generate`, which reads `.env` and would override the
+client's topic prefix) and the DAGs do the rest.
+
 ### Built in slices
 
 | Slice | What |
@@ -970,5 +1027,7 @@ claude mcp add \
 | 9c | The agent uses the MCP server (`COPILOT_TOOL_BACKEND=mcp`), with a parity check against in-process |
 | 9d | `recon_triage`: scheduled triage that only proposes, capped, idempotent per exception content |
 | 9e | The 35-case eval through MCP, the Snowflake check of the server's role, and this README pass |
+| 10 | The MCP server in its own container over HTTP: only the agent key, token auth, start-up checks; CI on every push |
+| 11 | A second client from one config file: its own data, identities, keys, topics, MCP server and Airflow DAGs, with checks and tests for the walls |
 
 The full plan is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).

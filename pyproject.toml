@@ -23,6 +23,8 @@ dependencies = [
     "mcp==2.3.0",
     "pydantic~=2.14",
     "python-dotenv~=1.2",
+    # Client configs in tenants/*.yml (Slice 11); already installed with dbt, now declared.
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]

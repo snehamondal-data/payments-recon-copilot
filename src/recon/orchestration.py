@@ -115,7 +115,7 @@ def load_new_messages(wh: WarehouseClient, settings: Settings, *, group_id: str 
 
     stats = run_loader(wh, bootstrap=settings.kafka_bootstrap, group_id=group_id,
                        topic_prefix=settings.topic_prefix, fx_rates_path=settings.fx_rates_path,
-                       stop_at_eof=True, log=log)
+                       stop_at_eof=True, log=log, tenant_id=settings.tenant_id)
     return {"received": stats.received, "rows_inserted": stats.rows_inserted, "rejected": stats.rejected,
             "dead_lettered": stats.dead_lettered}
 
@@ -304,16 +304,18 @@ class _DiscardDLQ:
         pass
 
 
-def load_without_kafka(warehouse_path: Path, scenario) -> None:
+def load_without_kafka(warehouse_path: Path, scenario, tenant_id: str = "tallyline") -> None:
     """Load a scenario's messages through the real Sink (contracts, DLQ log, idempotent inserts), with
     Kafka's partition and offset numbering imitated. For private warehouses that must not touch the topics."""
     from recon.loader.schema import ensure_schema
     from recon.loader.sink import RawMessage, Sink, load_fx_rates
+    from recon.tenancy import ensure_tenant
     from recon.warehouse import DuckDBClient
 
     wh = DuckDBClient(warehouse_path)
     try:
         ensure_schema(wh)
+        ensure_tenant(wh, tenant_id)
         load_fx_rates(wh, scenario.fx_rates)
         offsets: dict[tuple[str, int], int] = {}
         raws = []

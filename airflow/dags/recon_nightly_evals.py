@@ -59,7 +59,9 @@ def recon_nightly_evals():
         import os
 
         p = get_current_context()["params"]
-        os.environ.update({k: v for k, v in paths.items() if k != "WORK_DIR"} | {"WAREHOUSE_ENGINE": "duckdb"})
+        # MCP_URL cleared: the evals' tools run on this private DuckDB copy, never the Snowflake MCP container.
+        os.environ.update({k: v for k, v in paths.items() if k != "WORK_DIR"}
+                          | {"WAREHOUSE_ENGINE": "duckdb", "MCP_URL": ""})
         os.chdir(paths["WORK_DIR"])  # results and audit logs land in the scratch folder
         from recon.evals.__main__ import main
 
