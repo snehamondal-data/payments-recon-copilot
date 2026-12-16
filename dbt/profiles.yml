@@ -28,9 +28,9 @@ recon:
       http_path: "{{ env_var('DATABRICKS_HTTP_PATH', '') }}"
       catalog: "{{ env_var('DATABRICKS_CATALOG', '') }}"
       schema: staging
-      auth_type: oauth
-      client_id: "{{ env_var('DATABRICKS_LOADER_CLIENT_ID', '') }}"
-      client_secret: "{{ env_var('DATABRICKS_LOADER_CLIENT_SECRET', '') }}"
+      # A short-lived, SQL-only OAuth token for the loader, minted by recon.parity.dbt_build. dbt-databricks'
+      # own OAuth login always asks for the "all-apis" scope, which the loader's secret is not given.
+      token: "{{ env_var('DATABRICKS_LOADER_TOKEN', '') }}"
       threads: 4
       session_properties:
         TIMEZONE: UTC

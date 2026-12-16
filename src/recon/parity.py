@@ -61,12 +61,16 @@ def charge_ids(wh: ReadOnlyWarehouse, mart: str) -> set[str]:
 def dbt_build(target: str, as_of: date, work: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
     """`dbt build` in a subprocess (dbt-duckdb holds its connection in-process). Returns run_results.json."""
     dbt, extra = DBT, {}
+    work = work.absolute()  # dbt reads a relative --target-path from the project folder, not from here
     if target == "databricks":  # dbt-databricks lives in its own venv (its pins clash with this repo's)
         from recon.config import load_settings
 
         dbt = Path(os.environ.get("DBT_DATABRICKS_BIN", str(ROOT / ".venv-dbt-databricks" / "bin" / "dbt")))
-        dbx = load_settings().databricks  # the profile reads the loader's secret under its plain name
-        extra = {"DATABRICKS_LOADER_CLIENT_SECRET": dbx.loader.client_secret}
+        from recon.warehouse.databricks_client import access_token
+
+        # dbt gets a short-lived, SQL-only token for the loader, never the loader's secret itself.
+        dbx = load_settings().databricks
+        extra = {"DATABRICKS_LOADER_TOKEN": access_token(dbx, dbx.loader)}
     proc = subprocess.run([
         str(dbt), "build", "--project-dir", str(DBT_DIR), "--profiles-dir", str(DBT_DIR), "--target", target,
         "--target-path", str(work / "target"), "--log-path", str(work / "logs"), "--vars", f"{{as_of: '{as_of}'}}",

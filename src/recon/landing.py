@@ -127,9 +127,11 @@ def load_files(wh, files: dict[str, str], *, topic_prefix: str = "", loaded_by: 
 def _workspace(settings: Settings):
     from databricks.sdk import WorkspaceClient
 
-    dbx = settings.databricks
+    from recon.warehouse.databricks_client import FILES_SCOPES
+
+    dbx = settings.databricks  # files scope only: this client copies files to the volume and nothing else
     return WorkspaceClient(host=f"https://{dbx.host}", client_id=dbx.loader.client_id,
-                           client_secret=dbx.loader.client_secret)
+                           client_secret=dbx.loader.client_secret, auth_type="oauth-m2m", scopes=FILES_SCOPES)
 
 
 def upload(settings: Settings, folder: Path) -> list[str]:

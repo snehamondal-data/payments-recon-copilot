@@ -39,11 +39,11 @@
       "TOPIC_PREFIX": "brightwell.",
       "WAREHOUSE_ENGINE": "databricks",
       "MCP_URL": "http://recon-mcp-brightwell:8765/mcp",
-      "DATABRICKS_HOST": "",
-      "DATABRICKS_HTTP_PATH": "",
+      "DATABRICKS_HOST": "dbc-9153d7da-f31f.cloud.databricks.com",
+      "DATABRICKS_HTTP_PATH": "/sql/1.0/warehouses/6e0f023fa1c87c78",
       "DATABRICKS_CATALOG": "recon_brightwell",
-      "DATABRICKS_LOADER_CLIENT_ID": "",
-      "DATABRICKS_AGENT_CLIENT_ID": ""
+      "DATABRICKS_LOADER_CLIENT_ID": "4d52ba99-37fb-47a7-b420-3b6cca066b9b",
+      "DATABRICKS_AGENT_CLIENT_ID": "fb11f4e0-22cb-49b3-94b7-b5c87031b816"
     }
   }
 ]

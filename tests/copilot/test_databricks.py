@@ -1,4 +1,4 @@
-"""Brightwell on Databricks (Slice 12), offline: no workspace needed. Live checks: tests/databricks (-m databricks).
+"""Brightwell on Databricks (Slice 12), offline: no workspace needed. Live checks: tests/live_databricks (-m databricks).
 
 What these prove without a connection: daily files load exactly like the Kafka path; the Databricks SQL the loader
 and the snapshots send is well-formed; the setup SQL gives the agent SELECT only, on its own catalog; secrets are
@@ -6,6 +6,7 @@ split by role; and the MCP server refuses the loader's secret.
 """
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -190,5 +191,34 @@ def test_the_dbt_project_has_a_databricks_spelling_for_every_dispatch_macro():
         assert f"databricks__{name}" in macros, name
     assert "databricks__listagg" in macros
     profile = (ROOT / "dbt" / "profiles.yml").read_text()
-    assert "type: databricks" in profile and "DATABRICKS_LOADER_CLIENT_SECRET" in profile
+    assert "type: databricks" in profile and "DATABRICKS_LOADER_TOKEN" in profile
+    assert "client_secret" not in profile  # dbt gets a short-lived token, never a secret
     assert "DATABRICKS_AGENT" not in profile  # dbt runs as the loader, never the agent
+
+
+def test_every_databricks_login_asks_for_a_narrow_scope_not_all_apis(monkeypatch):
+    # The SDK asks for "all-apis" unless told otherwise; the secrets are deliberately not given it.
+    databricks_sdk = pytest.importorskip("databricks.sdk")
+    import databricks.sdk.core
+
+    from recon import landing
+    from recon.warehouse import databricks_client as dc
+
+    seen = []
+
+    class FakeConfig:
+        def __init__(self, **kwargs):
+            seen.append(kwargs)
+
+        def authenticate(self):
+            return {"Authorization": "Bearer short-lived"}
+
+    monkeypatch.setattr(databricks.sdk.core, "Config", FakeConfig)
+    monkeypatch.setattr(databricks_sdk, "WorkspaceClient", lambda **kwargs: seen.append(kwargs))
+    dbx = SimpleNamespace(host="h", loader=SimpleNamespace(client_id="l", client_secret="s"),
+                          agent=SimpleNamespace(client_id="a", client_secret="t"))
+    dc._credentials(dbx, dbx.agent)  # the agent's token can only run read-only queries
+    dc._credentials(dbx, dbx.loader)
+    assert dc.access_token(dbx, dbx.loader) == "short-lived"
+    landing._workspace(SimpleNamespace(databricks=dbx))
+    assert [k["scopes"] for k in seen] == [["sql:restricted-query"], ["sql"], ["sql"], ["files"]]

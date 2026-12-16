@@ -1,4 +1,4 @@
-"""Runs against Brightwell's Databricks workspace (Free Edition). Opt in: `pytest -m databricks tests/databricks`.
+"""Runs against Brightwell's Databricks workspace (Free Edition). Opt in: `pytest -m databricks tests/live_databricks`.
 
 Needs tenants/brightwell.yml filled in (host, HTTP path, both application IDs) and both secret files in
 secrets/brightwell/. Run after `python -m recon.landing load` and `make recon-databricks`, so the tables exist.

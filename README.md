@@ -482,8 +482,8 @@ make test                 # the default suite: no Docker, no API calls, no Snowf
 ```
 
 - **Evals:** `python -m recon.evals estimate`, then `run` (costs API money; see [Results](#copilot-evals)).
-- **Tests:** the default suite is **437** tests (`make test`). Brightwell's live Databricks checks are opt-in
-  (`pytest -m databricks tests/databricks`, 15 tests). Separately: **11** Airflow DAG tests
+- **Tests:** the default suite is **438** tests (`make test`). Brightwell's live Databricks checks are opt-in
+  (`pytest -m databricks tests/live_databricks`, 16 tests). Separately: **11** Airflow DAG tests
   (`make airflow-test`, in the Astro container) and **37** opt-in tests: 35 on Snowflake
   (`make test-snowflake`), 1 that needs the Kafka broker and 1 that calls the API.
 - **Snowflake:** one-time setup in [Snowflake](#snowflake-slice-5), then `make parity` and `make test-snowflake`.
@@ -1035,16 +1035,24 @@ own platform. Everything the agent stands on is the same; only where the data li
   connection checks `current_user()` is the principal it expects. The loader's and the agent's secrets are in
   separate files, so the scheduler gets only the loader's and Brightwell's MCP container only the agent's; that
   server refuses to start if it can see the loader's secret.
+- **Narrow OAuth scopes on every login.** The secrets are not given the `all-apis` scope (loader: `sql` + `files`, read and write;
+  agent: `sql:restricted-query`, read-only queries), and the Databricks SDK asks for `all-apis` unless told
+  otherwise, so every login names its scope: the agent asks for `sql:restricted-query`, the loader for `sql`, the
+  volume upload for `files`. So the agent's token can't write even before Unity Catalog grants are checked. dbt-databricks' own OAuth login always asks for
+  `all-apis`, so dbt never gets the loader's secret: `dbt_build` mints a short-lived, SQL-only token for it.
 - **Free Edition limits that shaped this.** Serverless only, one 2X-Small SQL warehouse, outbound internet limited
   to trusted domains (so Databricks cannot reach a laptop's Kafka; files go to it instead), and no Agent Bricks
-  (the agent runs on our side through MCP). Unity Catalog has no DENY: the live test
-  `test_the_agent_cannot_reach_any_other_catalog` measures whether anything granted to all account users is
-  reachable by the agent.
+  (the agent runs on our side through MCP). Unity Catalog has no DENY, so the live tests measure what the
+  agent can reach. Measured: besides its own catalog, only the two catalogs every Free Edition workspace shares with
+  all users, `samples` (Databricks' read-only sample data) and `workspace` (the default sandbox). A test proves
+  neither holds client data, and every write there is refused too (read-only scope). On a paid workspace each
+  client's catalog would be bound to its own workspace instead. The Serverless Starter Warehouse has no owner, so per-principal "Can use" can't be saved;
+  "All workspace users: Can use" covers both principals. Using the warehouse grants no data: Unity Catalog does.
 - **Run it:** fill in `tenants/brightwell.yml`, put the secrets in `secrets/brightwell/databricks_loader.env` and
   `databricks_agent.env`, run `python -m recon.tenancy databricks-sql brightwell` in the SQL editor, then with
   `eval "$(python -m recon.tenancy env brightwell)"` and `WAREHOUSE_ENGINE=databricks`: `python -m recon.generator
   --no-publish`, `python -m recon.landing export`, `upload`, `load`, `make recon-databricks`, and
-  `pytest -m databricks tests/databricks`.
+  `pytest -m databricks tests/live_databricks`.
 
 ### Built in slices
 

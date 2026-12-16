@@ -20,6 +20,16 @@ from typing import Any
 
 from recon.config import DatabricksLogin, DatabricksSettings
 
+# OAuth scopes each kind of call asks for. The SDK asks for "all-apis" unless told otherwise, and the
+# service principals' secrets are deliberately not given that scope (setup: loader = sql + files,
+# agent = sql:restricted-query), so every login names the narrow scope it needs.
+# A token can only ask for what its secret allows: "sql" is read + write SQL, "sql:restricted-query" is
+# read-only queries (SELECT, DESCRIBE), "files" is read + write files. The agent's secret only has
+# sql:restricted-query, so even its token can't write, before Unity Catalog grants are checked.
+SQL_SCOPES = ["sql"]
+AGENT_SQL_SCOPES = ["sql:restricted-query"]
+FILES_SCOPES = ["files"]
+
 # Native parameters per statement. Kept well under the server's limits; the loader sizes its chunks to fit.
 MAX_PARAMS = 250
 
@@ -27,8 +37,25 @@ MAX_PARAMS = 250
 def _credentials(dbx: DatabricksSettings, login: DatabricksLogin):
     from databricks.sdk.core import Config, oauth_service_principal
 
-    config = Config(host=f"https://{dbx.host}", client_id=login.client_id, client_secret=login.client_secret)
+    config = Config(host=f"https://{dbx.host}", client_id=login.client_id, client_secret=login.client_secret,
+                    scopes=AGENT_SQL_SCOPES if login.client_id == dbx.agent.client_id else SQL_SCOPES)
     return lambda: oauth_service_principal(config)
+
+
+def access_token(dbx: DatabricksSettings, login: DatabricksLogin, scopes: list[str] = SQL_SCOPES) -> str:
+    """A short-lived (about an hour) OAuth access token for one service principal, with only `scopes`.
+
+    Used for dbt: dbt-databricks' OAuth login always asks for "all-apis", so instead of handing it the
+    loader's secret it gets a token that can only run SQL and expires on its own.
+    """
+    from databricks.sdk.core import Config
+
+    config = Config(host=f"https://{dbx.host}", client_id=login.client_id, client_secret=login.client_secret,
+                    auth_type="oauth-m2m", scopes=scopes)
+    header = config.authenticate()["Authorization"]
+    if not header.startswith("Bearer "):
+        raise RuntimeError("expected a bearer token from the Databricks OAuth login")
+    return header.removeprefix("Bearer ")
 
 
 def _param(value: Any) -> Any:

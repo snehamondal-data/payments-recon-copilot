@@ -10,8 +10,8 @@ mcp_port: 8766
 platform: databricks
 databricks_catalog: recon_brightwell
 # Not secret. Fill these in from your workspace (see README, Slice 12):
-databricks_host: ""                 # e.g. dbc-1234abcd-5678.cloud.databricks.com (no https://)
-databricks_http_path: ""            # SQL Warehouses -> Starter Warehouse -> Connection details -> HTTP path
-databricks_loader_client_id: ""     # recon-brightwell-loader -> Configurations -> Application ID
-databricks_agent_client_id: ""      # recon-brightwell-agent  -> Configurations -> Application ID
+databricks_host: "dbc-9153d7da-f31f.cloud.databricks.com"
+databricks_http_path: "/sql/1.0/warehouses/6e0f023fa1c87c78"
+databricks_loader_client_id: "4d52ba99-37fb-47a7-b420-3b6cca066b9b"
+databricks_agent_client_id: "fb11f4e0-22cb-49b3-94b7-b5c87031b816"
 # The OAuth secrets never go here. They go in secrets/brightwell/databricks_loader.env and databricks_agent.env.
