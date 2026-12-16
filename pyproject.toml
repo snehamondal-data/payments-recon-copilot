@@ -23,10 +23,14 @@ dependencies = [
     "mcp==2.3.0",
     "pydantic~=2.14",
     "python-dotenv~=1.2",
+    # Client configs in tenants/*.yml (Slice 11); already installed with dbt, now declared.
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest~=9.2"]
+# A client on Databricks (Slice 12). dbt-databricks itself lives in its own venv: make venv-databricks.
+databricks = ["databricks-sql-connector>=4.1,<4.5", "databricks-sdk>=0.68,<0.118"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -37,5 +41,6 @@ markers = [
     "integration: needs the local Kafka broker from docker compose (make up)",
     "live: calls the real Anthropic API (costs money; needs ANTHROPIC_API_KEY in .env)",
     "snowflake: runs against the Snowflake trial account (uses credits; needs the SNOWFLAKE_* settings in .env)",
+    "databricks: runs against Brightwell's Databricks workspace (Free Edition; needs tenants/brightwell.yml filled in and both secret files)",
 ]
-addopts = "-m 'not integration and not live and not snowflake'"
+addopts = "-m 'not integration and not live and not snowflake and not databricks'"

@@ -33,9 +33,12 @@ from recon.warehouse import WarehouseClient
 INSERT_CHUNK_ROWS = 500
 
 
-def ident(column: str) -> str:
-    """partition and offset are reserved words: quoted (lowercase) in the DDL, so quoted everywhere."""
-    return f'"{column}"' if column in ("partition", "offset") else column
+def ident(column: str, dialect: str = "duckdb") -> str:
+    """partition and offset are reserved words: quoted (lowercase) in the DDL, so quoted everywhere. Databricks
+    quotes identifiers with backticks: there, double quotes make a string literal."""
+    if column not in ("partition", "offset"):
+        return column
+    return f"`{column}`" if dialect == "databricks" else f'"{column}"'
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class InsertSpec:
     columns: tuple[str, ...]
     key: tuple[str, ...] = ("event_id",)
     timestamptz: frozenset[str] = frozenset()
+    binary: frozenset[str] = frozenset()  # sent as hex on Databricks (see databricks_client)
 
     def statement(self, n_rows: int, dialect: str = "duckdb") -> str:
         cols = ", ".join(map(ident, self.columns))
@@ -61,6 +65,22 @@ class InsertSpec:
             return (f"MERGE INTO {self.table} AS t USING (SELECT {select} FROM VALUES {', '.join([row] * n_rows)}) AS s "
                     f"ON {on} WHEN NOT MATCHED THEN INSERT ({cols}) "
                     f"VALUES ({', '.join(f's.{ident(c)}' for c in self.columns)})")
+        if dialect == "databricks":
+            def col(i: int, c: str) -> str:
+                if c in self.timestamptz:
+                    return f"CAST(c{i} AS TIMESTAMP) AS {ident(c, dialect)}"
+                if c in self.binary:
+                    return f"unhex(c{i}) AS {ident(c, dialect)}"
+                return f"c{i} AS {ident(c, dialect)}"
+            n = len(self.columns)
+            select = ", ".join(col(i, c) for i, c in enumerate(self.columns, start=1))
+            row = "(" + ", ".join(["?"] * n) + ")"
+            names = ", ".join(f"c{i}" for i in range(1, n + 1))
+            on = " AND ".join(f"t.{ident(k, dialect)} = s.{ident(k, dialect)}" for k in self.key)
+            cols = ", ".join(ident(c, dialect) for c in self.columns)
+            return (f"MERGE INTO {self.table} AS t USING (SELECT {select} FROM VALUES {', '.join([row] * n_rows)} "
+                    f"AS v({names})) AS s ON {on} WHEN NOT MATCHED THEN INSERT ({cols}) "
+                    f"VALUES ({', '.join(f's.{ident(c, dialect)}' for c in self.columns)})")
         raise ValueError(f"unknown dialect {dialect!r}")
 
 
@@ -82,13 +102,16 @@ INSERTS = {
         "event_id", "line_no", "journal_id", "account", "debit_minor", "credit_minor"), key=("event_id", "line_no")),
 }
 DLQ_LOG = InsertSpec("raw.dlq_log", ("topic", "partition", "offset", "key", "error_type", "error", "raw_value"),
-                     key=("topic", "partition", "offset"))
+                     key=("topic", "partition", "offset"), binary=frozenset({"raw_value"}))
 FX_RATES = InsertSpec("ref.fx_rates", ("rate_date", "currency", "rate_to_usd"), key=("rate_date", "currency"))
 
 
 def insert_rows(wh: WarehouseClient, spec: InsertSpec, rows: Sequence[tuple[Any, ...]]) -> None:
-    for i in range(0, len(rows), INSERT_CHUNK_ROWS):
-        chunk = rows[i:i + INSERT_CHUNK_ROWS]
+    # A warehouse with a cap on parameters per statement (Databricks) gets smaller chunks.
+    max_params = getattr(wh, "max_params", None)
+    size = max(1, min(INSERT_CHUNK_ROWS, max_params // len(spec.columns))) if max_params else INSERT_CHUNK_ROWS
+    for i in range(0, len(rows), size):
+        chunk = rows[i:i + size]
         wh.execute(spec.statement(len(chunk), wh.dialect), [value for row in chunk for value in row])
 
 
@@ -202,7 +225,8 @@ class Sink:
 
     def _already_dead_lettered(self, msg: RawMessage) -> bool:
         return bool(self.wh.execute(
-            'SELECT 1 FROM raw.dlq_log WHERE topic = ? AND "partition" = ? AND "offset" = ?',
+            f"SELECT 1 FROM raw.dlq_log WHERE topic = ? AND {ident('partition', self.wh.dialect)} = ? "
+            f"AND {ident('offset', self.wh.dialect)} = ?",
             (msg.topic, msg.partition, msg.offset)))
 
     def _counts(self) -> dict[str, int]:

@@ -148,7 +148,11 @@ def run_ask(settings: Settings, question: str, client_factory, out: Callable[[st
 
 
 def open_warehouse(settings: Settings) -> ReadOnlyWarehouse:
-    """WAREHOUSE_ENGINE=snowflake reads as RECON_AGENT_ROLE; otherwise the read-only DuckDB file."""
+    """WAREHOUSE_ENGINE=snowflake reads as RECON_AGENT_ROLE, databricks as the client's agent service principal;
+    otherwise the read-only DuckDB file."""
+    if settings.warehouse_engine == "databricks":
+        return ReadOnlyWarehouse.databricks(settings.databricks, hide_reason_code=settings.copilot_hide_reason_code,
+                                            as_of=settings.copilot_as_of)
     if settings.warehouse_engine == "snowflake":
         return ReadOnlyWarehouse.snowflake(settings.snowflake, hide_reason_code=settings.copilot_hide_reason_code,
                                            as_of=settings.copilot_as_of)
@@ -157,7 +161,10 @@ def open_warehouse(settings: Settings) -> ReadOnlyWarehouse:
 
 
 def open_store(settings: Settings) -> CopilotStore:
-    """WAREHOUSE_ENGINE=snowflake writes RECON.COPILOT as the loader, never the agent; otherwise copilot.duckdb."""
+    """WAREHOUSE_ENGINE=snowflake writes RECON.COPILOT as the loader, never the agent (databricks: the client's
+    copilot schema as its loader service principal); otherwise copilot.duckdb."""
+    if settings.warehouse_engine == "databricks":
+        return CopilotStore.databricks(settings.databricks)
     if settings.warehouse_engine == "snowflake":
         return CopilotStore.snowflake(settings.snowflake)
     return CopilotStore(settings.copilot_db_path)
@@ -166,6 +173,13 @@ def open_store(settings: Settings) -> CopilotStore:
 def main(argv: list[str] | None = None, *, settings: Settings | None = None,
          client_factory: Callable[[Settings], ModelClient] | None = None, out: Callable[[str], None] = print) -> int:
     load_dotenv()  # ANTHROPIC_API_KEY and RECON_MODEL live in .env; never in code
+    if settings is None:  # a Databricks client: the CLI reads as its agent and writes reviews as its loader
+        import os
+
+        from recon.tenancy import load_secret_file
+
+        for role in ("agent", "loader"):
+            load_secret_file(os.environ.get("TENANT_ID", "tallyline"), role)
     settings = settings or load_settings()
     args = build_parser().parse_args(argv)
     if args.command == "ask":
@@ -182,7 +196,7 @@ def main(argv: list[str] | None = None, *, settings: Settings | None = None,
             # reads through the backend only.
             backend = make_backend(settings, warehouse)
             backend.start()
-            copilot = Copilot(factory(settings), None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls,
+            copilot = Copilot(factory(settings), None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls, company=settings.tenant_name,
                                                                         timeout_s=settings.copilot_timeout_s),
                               backend=backend)
             ids = ([r["exception_id"] for r in warehouse.queue() if store.latest_proposal(r["exception_id"]) is None]

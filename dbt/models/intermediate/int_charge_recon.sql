@@ -144,7 +144,7 @@ counted as (
             + case when has_partial_refund_not_in_ledger then 1 else 0 end
             + case when has_fee_mismatch then 1 else 0 end
             + case when has_currency_rounding then 1 else 0 end as problem_count,
-        rtrim({{ dbt.concat([
+        {{ trim_trailing(dbt.concat([
             "case when has_duplicate_webhook then 'duplicate_webhook,' else '' end",
             "case when has_missing_ledger_entry then 'missing_ledger_entry,' else '' end",
             "case when has_missing_settlement then 'missing_settlement,' else '' end",
@@ -152,7 +152,7 @@ counted as (
             "case when has_partial_refund_not_in_ledger then 'partial_refund_not_in_ledger,' else '' end",
             "case when has_fee_mismatch then 'fee_mismatch,' else '' end",
             "case when has_currency_rounding then 'currency_rounding,' else '' end",
-        ]) }}, ',') as problem_list
+        ]), "','") }} as problem_list
     from flagged
 ),
 

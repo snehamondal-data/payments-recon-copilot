@@ -8,3 +8,6 @@ python-dotenv~=1.2
 anthropic~=2.4
 # Slice 9d: recon_triage's agent talks to the MCP server (python -m recon.mcp_server) over stdio
 mcp==2.3.0
+# Slice 12: a client on Databricks (loader, snapshots and triage's audit store as its loader service principal)
+databricks-sql-connector>=4.1,<4.5
+databricks-sdk>=0.68,<0.118

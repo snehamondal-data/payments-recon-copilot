@@ -1,7 +1,9 @@
 # Runtime-only additions to `astro dev start`. Nothing here is baked into the image.
 #
 # Tasks run in the scheduler container (LocalExecutor), so only the scheduler gets the recon code,
-# the dbt project, the reference FX rates, the settings from ../.env and the Snowflake keys, all read-only.
+# the dbt project, the reference FX rates, the settings from ../.env and the LOADER's key, all read-only.
+# The agent's key is not here: the MCP server runs in its own container (recon-mcp, `make mcp-up`) with
+# only that key, and triage reaches it over HTTP with MCP_AUTH_TOKEN (Slice 10).
 # The DAG files themselves import nothing from recon at parse time, so the other containers need none of it.
 # The scheduler also joins Kafka's compose network and uses the broker's internal listener.
 services:
@@ -10,9 +12,12 @@ services:
       - ../src:/opt/recon/src:ro
       - ../dbt:/opt/recon/dbt:ro
       - ../data/ref:/opt/recon/data/ref:ro
-      - ../secrets:/opt/recon/secrets:ro
+      - ../secrets/recon_loader_rsa_key.p8:/opt/recon/secrets/recon_loader_rsa_key.p8:ro
     env_file:
       - ../.env
+      # Each Databricks client's loader secret, never its agent's (Slice 12). Optional: Tallyline runs without it.
+      - path: ../secrets/brightwell/databricks_loader.env
+        required: false
     environment:
       PYTHONPATH: /opt/recon/src
       WAREHOUSE_ENGINE: snowflake
@@ -20,9 +25,9 @@ services:
       TOPIC_PREFIX: ""
       FX_RATES_PATH: /opt/recon/data/ref/fx_rates.csv
       SNOWFLAKE_LOADER_KEY_PATH: /opt/recon/secrets/recon_loader_rsa_key.p8
-      SNOWFLAKE_AGENT_KEY_PATH: /opt/recon/secrets/recon_agent_rsa_key.p8
-      # recon_triage starts the MCP server as a subprocess here; it logs in as RECON_AGENT only
-      MCP_ACCESS_LOG: /tmp/recon_mcp/mcp_access.jsonl
+      # recon_triage's agent connects to the MCP container; it never starts a server or opens the agent key here.
+      # Tallyline's by default; each client's DAG tasks switch to their own (include/clients.json).
+      MCP_URL: http://recon-mcp:8765/mcp
     networks:
       - airflow
       - recon_kafka

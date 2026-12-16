@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         stats = run_loader(wh, bootstrap=settings.kafka_bootstrap, group_id=group,
                            topic_prefix=settings.topic_prefix, fx_rates_path=settings.fx_rates_path,
-                           stop_at_eof=not args.follow)
+                           stop_at_eof=not args.follow, tenant_id=settings.tenant_id)
     finally:
         wh.close()
     print(f"engine={settings.warehouse_engine} group={group} received={stats.received} valid={stats.valid} rows_inserted={stats.rows_inserted} "

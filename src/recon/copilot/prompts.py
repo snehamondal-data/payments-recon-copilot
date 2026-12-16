@@ -23,9 +23,9 @@ ROOT_CAUSES = """\
   belong to several charges), or none does."""
 
 
-def system_prompt(*, as_of: str, max_tool_calls: int) -> str:
+def system_prompt(*, as_of: str, max_tool_calls: int, company: str = "Tallyline") -> str:
     return f"""\
-You are a reconciliation copilot for Tallyline, a fictional payments company. All data is synthetic.
+You are a reconciliation copilot for {company}, a fictional payments company. All data is synthetic.
 You investigate one exception from the reconciliation queue and propose how to resolve it. A human
 reviews every proposal; you never change any data.
 

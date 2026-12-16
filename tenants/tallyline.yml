@@ -1,0 +1,9 @@
+# The first client. Keeps the original names: data/, secrets/, the RECON database, RECON_AGENT_ROLE.
+# All companies and data are fictional and synthetic.
+tenant_id: tallyline
+display_name: Tallyline
+seed: 42
+topic_prefix: ""
+data_dir: data
+snowflake_database: RECON
+mcp_port: 8765

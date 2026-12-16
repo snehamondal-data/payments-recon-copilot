@@ -72,6 +72,9 @@ class AgentConfig:
     # When reconciliation says ambiguous, only escalate_to_human may stand: the agent can raise concern,
     # never lower it. Off in blind mode, which has no reason code and measures the raw model.
     escalation_floor: bool = True
+    # The client the agent works for (Slice 11). Only its name enters the prompt; its data comes from its own
+    # MCP server, which can open nothing but that client's warehouse.
+    company: str = "Tallyline"
 
 
 @dataclass
@@ -161,7 +164,7 @@ class Copilot:
     def _loop(self, run: RunResult, row: dict[str, Any], session: ToolSession) -> None:
         cfg = self.config
         deadline = self.clock() + cfg.timeout_s
-        system = system_prompt(as_of=self.backend.as_of(), max_tool_calls=cfg.max_tool_calls)
+        system = system_prompt(as_of=self.backend.as_of(), max_tool_calls=cfg.max_tool_calls, company=cfg.company)
         messages: list[dict[str, Any]] = [{"role": "user", "content": first_message(run.exception_id)}]
         tool_calls_used = invalid = over_budget_turns = 0
 

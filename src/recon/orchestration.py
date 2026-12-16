@@ -89,7 +89,13 @@ def _ddl(dialect: str) -> list[str]:
 
 
 def ensure_tables(wh: WarehouseClient) -> None:
-    for statement in _ddl(wh.dialect):
+    if wh.dialect == "databricks":
+        from recon.loader.schema import databricks_ddl
+
+        statements = [databricks_ddl(s) for s in _ddl("duckdb")]
+    else:
+        statements = _ddl(wh.dialect)
+    for statement in statements:
         wh.execute(statement)
 
 
@@ -100,10 +106,13 @@ def _rows(wh: WarehouseClient, sql: str, columns: tuple[str, ...], params: tuple
 def _replace(wh: WarehouseClient, table: str, columns: tuple[str, ...], as_of: date, records: list[tuple]) -> None:
     """Replace one date's rows. The caller holds the transaction."""
     wh.execute(f"DELETE FROM {table} WHERE as_of_date = ?", (as_of,))
-    if records:
-        row = "(" + ", ".join(["?"] * len(columns)) + ")"
-        wh.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES {', '.join([row] * len(records))}",
-                   [v for r in records for v in r])
+    row = "(" + ", ".join(["?"] * len(columns)) + ")"
+    max_params = getattr(wh, "max_params", None)  # Databricks caps parameters per statement
+    size = max(1, max_params // len(columns)) if max_params else max(1, len(records))
+    for i in range(0, len(records), size):
+        chunk = records[i:i + size]
+        wh.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES {', '.join([row] * len(chunk))}",
+                   [v for r in chunk for v in r])
 
 
 # --- load ----------------------------------------------------------------------
@@ -115,7 +124,7 @@ def load_new_messages(wh: WarehouseClient, settings: Settings, *, group_id: str 
 
     stats = run_loader(wh, bootstrap=settings.kafka_bootstrap, group_id=group_id,
                        topic_prefix=settings.topic_prefix, fx_rates_path=settings.fx_rates_path,
-                       stop_at_eof=True, log=log)
+                       stop_at_eof=True, log=log, tenant_id=settings.tenant_id)
     return {"received": stats.received, "rows_inserted": stats.rows_inserted, "rejected": stats.rejected,
             "dead_lettered": stats.dead_lettered}
 
@@ -304,16 +313,18 @@ class _DiscardDLQ:
         pass
 
 
-def load_without_kafka(warehouse_path: Path, scenario) -> None:
+def load_without_kafka(warehouse_path: Path, scenario, tenant_id: str = "tallyline") -> None:
     """Load a scenario's messages through the real Sink (contracts, DLQ log, idempotent inserts), with
     Kafka's partition and offset numbering imitated. For private warehouses that must not touch the topics."""
     from recon.loader.schema import ensure_schema
     from recon.loader.sink import RawMessage, Sink, load_fx_rates
+    from recon.tenancy import ensure_tenant
     from recon.warehouse import DuckDBClient
 
     wh = DuckDBClient(warehouse_path)
     try:
         ensure_schema(wh)
+        ensure_tenant(wh, tenant_id)
         load_fx_rates(wh, scenario.fx_rates)
         offsets: dict[tuple[str, int], int] = {}
         raws = []

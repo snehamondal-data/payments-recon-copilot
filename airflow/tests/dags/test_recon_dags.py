@@ -1,11 +1,14 @@
-"""DAG integrity for recon_daily and recon_nightly_evals. Run with `astro dev pytest` (no Snowflake, no API)."""
+"""DAG integrity for recon_daily, recon_triage (one of each per client) and recon_nightly_evals.
+Run with `astro dev pytest` (no Snowflake, no API)."""
 
+import json
 from pathlib import Path
 
 import pytest
 from airflow.models import DagBag
 
 DAGS_DIR = Path(__file__).resolve().parents[2] / "dags"
+CLIENTS = json.loads((DAGS_DIR.parent / "include" / "clients.json").read_text())
 
 
 @pytest.fixture(scope="module")
@@ -15,18 +18,22 @@ def dagbag():
 
 def test_no_import_errors(dagbag):
     assert dagbag.import_errors == {}
-    assert set(dagbag.dag_ids) == {"recon_daily", "recon_nightly_evals", "recon_triage"}
+    per_client = {c[k] for c in CLIENTS for k in ("daily_dag_id", "triage_dag_id")}
+    assert per_client == {"recon_daily", "recon_triage", "recon_daily_brightwell", "recon_triage_brightwell"}
+    assert set(dagbag.dag_ids) == per_client | {"recon_nightly_evals"}
 
 
-def test_recon_daily_order(dagbag):
-    dag = dagbag.dags["recon_daily"]
+@pytest.mark.parametrize("client", CLIENTS, ids=lambda c: c["tenant_id"])
+def test_recon_daily_order(dagbag, client):
+    dag = dagbag.dags[client["daily_dag_id"]]
     order = {t.task_id: sorted(t.downstream_task_ids) for t in dag.tasks}
     assert order == {"load_new_messages": ["dbt_build"], "dbt_build": ["recheck_pending"],
                      "recheck_pending": ["summary"], "summary": []}
 
 
-def test_recon_daily_runs_one_as_of_date_at_a_time(dagbag):
-    dag = dagbag.dags["recon_daily"]
+@pytest.mark.parametrize("client", CLIENTS, ids=lambda c: c["tenant_id"])
+def test_recon_daily_runs_one_as_of_date_at_a_time(dagbag, client):
+    dag = dagbag.dags[client["daily_dag_id"]]
     assert dag.max_active_runs == 1 and dag.catchup is False
     assert all(t.retries >= 1 for t in dag.tasks)
     writers = {t.task_id for t in dag.tasks if t.pool == "recon_snowflake_writes"}
@@ -54,12 +61,13 @@ def test_dag_files_import_nothing_from_recon_at_parse_time():
         assert not any("recon" in line for line in top_level), path
 
 
-def test_recon_triage_runs_on_the_daily_snapshot_asset(dagbag):
-    dag = dagbag.dags["recon_triage"]
-    daily = dagbag.dags["recon_daily"]
+@pytest.mark.parametrize("client", CLIENTS, ids=lambda c: c["tenant_id"])
+def test_recon_triage_runs_on_its_own_clients_snapshot_asset(dagbag, client):
+    dag = dagbag.dags[client["triage_dag_id"]]
+    daily = dagbag.dags[client["daily_dag_id"]]
     [outlet] = daily.get_task("dbt_build").outlets
-    assert outlet.name == "recon_daily_snapshot"
-    assert [a.name for a in dag.timetable.asset_condition.objects] == ["recon_daily_snapshot"]
+    assert outlet.name == client["snapshot_asset"]
+    assert [a.name for a in dag.timetable.asset_condition.objects] == [client["snapshot_asset"]]
     order = {t.task_id: sorted(t.downstream_task_ids) for t in dag.tasks}
     assert order == {"triage": ["summary"], "summary": []}
     assert dag.max_active_runs == 1 and dag.catchup is False

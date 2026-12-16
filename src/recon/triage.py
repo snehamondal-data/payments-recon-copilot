@@ -5,8 +5,9 @@ proposed_by = scheduled_triage with the DAG run ID, and a human approves, reject
 What the recon_triage DAG (airflow/dags/recon_triage.py) runs for each as-of date recon_daily snapshotted:
 1. List the date's exceptions from its snapshot (marts.recon_exceptions_daily), not the live marts, which
    may already hold a later date: new since the previous date first, then the oldest.
-2. Start one MCP server pinned to that date (COPILOT_AS_OF). The agent reads only through it, as the agent
-   identity; this process reads the snapshot and writes the copilot store as the loader.
+2. Connect the agent to the MCP server pinned to that date (COPILOT_AS_OF): over HTTP to its own container
+   when MCP_URL is set (Airflow, Slice 10), otherwise a stdio subprocess. The agent reads only through it,
+   as the agent identity; this process reads the snapshot and writes the copilot store as the loader.
 3. Skip every exception that already has a diagnosis for the same content hash, prompt version and model,
    so re-running a date proposes nothing. A changed exception (say, a second problem detected later) has a
    new hash and is triaged again. Fallbacks don't count: an infrastructure failure is retried next run.
@@ -87,14 +88,19 @@ def new_budget(settings: Settings) -> dict[str, float]:
 
 def ensure_triage_dates(store: CopilotStore) -> None:
     ts = "TIMESTAMP_TZ" if store.db.dialect == "snowflake" else "TIMESTAMPTZ"
-    store.db.execute(f"""CREATE TABLE IF NOT EXISTS {TRIAGE_DATES} (
+    ddl = f"""CREATE TABLE IF NOT EXISTS {TRIAGE_DATES} (
         as_of_date DATE NOT NULL,
         model VARCHAR NOT NULL,
         prompt_version VARCHAR NOT NULL,
         dag_run_id VARCHAR NOT NULL,
         summary VARCHAR NOT NULL,
         finished_at {ts} NOT NULL DEFAULT current_timestamp,
-        PRIMARY KEY (as_of_date, model, prompt_version))""")
+        PRIMARY KEY (as_of_date, model, prompt_version))"""
+    if store.db.dialect == "databricks":
+        from recon.loader.schema import databricks_ddl
+
+        ddl = databricks_ddl(ddl)
+    store.db.execute(ddl)
 
 
 def unfinished_dates(reader: WarehouseClient, store: CopilotStore, model: str) -> set[date]:
@@ -130,7 +136,7 @@ def triage_date(as_of: date, *, settings: Settings, reader: WarehouseClient, sto
                            "proposals": []}
     backend.start()
     try:
-        copilot = Copilot(client, None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls,
+        copilot = Copilot(client, None, AgentConfig(max_tool_calls=settings.copilot_max_tool_calls, company=settings.tenant_name,
                                                     timeout_s=settings.copilot_timeout_s), backend=backend)
         done = store.proposal_keys(prompt_version=PROMPT_VERSION, model=client.model)
         todo: list[tuple[str, dict[str, Any] | None]] = []
@@ -187,6 +193,11 @@ def summary_lines(results: list[dict[str, Any]]) -> list[str]:
 
 def open_reader_and_store(settings: Settings) -> tuple[WarehouseClient, CopilotStore]:
     """The loader's side: reads the snapshot, writes the copilot store. (The agent reads through MCP only.)"""
+    if settings.warehouse_engine == "databricks":
+        from recon.warehouse.databricks_client import DatabricksClient
+
+        return (DatabricksClient(settings.databricks, settings.databricks.loader),
+                CopilotStore.databricks(settings.databricks))
     if settings.warehouse_engine == "snowflake":
         from recon.warehouse.snowflake_client import SnowflakeClient
 

@@ -19,3 +19,18 @@ recon:
       schema: STAGING
       threads: 4
       query_tag: payments-recon-copilot
+    # A client on Databricks (Slice 12): runs as that client's loader service principal (OAuth M2M), in the
+    # client's own catalog. dbt-databricks pins older dbt-core and pydantic than this repo, so it lives in its
+    # own virtualenv: `make venv-databricks`, then `make recon-databricks`.
+    databricks:
+      type: databricks
+      host: "{{ env_var('DATABRICKS_HOST', '') }}"
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH', '') }}"
+      catalog: "{{ env_var('DATABRICKS_CATALOG', '') }}"
+      schema: staging
+      # A short-lived, SQL-only OAuth token for the loader, minted by recon.parity.dbt_build. dbt-databricks'
+      # own OAuth login always asks for the "all-apis" scope, which the loader's secret is not given.
+      token: "{{ env_var('DATABRICKS_LOADER_TOKEN', '') }}"
+      threads: 4
+      session_properties:
+        TIMEZONE: UTC
