@@ -1,8 +1,8 @@
 """
 ### recon_daily
 
-One reconciliation day on **Snowflake** (project-scale trial account), with the DAG run's **logical date
-as the as-of date**. A backfill over a range of dates replays the reconciliation day by day, so pending
+One reconciliation day on the client's own platform (**Snowflake** for Tallyline, **Databricks** for Brightwell),
+with the DAG run's **logical date as the as-of date**. A backfill over a range of dates replays the reconciliation day by day, so pending
 settlements turn into exceptions on the day their T+2 business-day window closes.
 
 1. `load_new_messages`: read what is new on the Kafka source topics (internal listener), up to the
@@ -59,17 +59,24 @@ def as_of_date() -> date:
     return pendulum.instance(when).in_timezone("UTC").date()
 
 
-def snowflake_loader(client: dict):
+def client_loader(client: dict):
+    """This client's settings and a connection as its loader: on Snowflake (RECON_*_LOADER) or on Databricks
+    (its loader service principal). Never as its agent."""
     from recon.config import load_settings
-    from recon.warehouse.snowflake_client import SnowflakeClient
 
     use_client(client)
     settings = load_settings()
     if settings.tenant_id != client["tenant_id"]:
         raise RuntimeError(f"settings are for {settings.tenant_id}, not {client['tenant_id']}")
-    if settings.warehouse_engine != "snowflake":
-        raise RuntimeError("recon_daily runs on Snowflake only (WAREHOUSE_ENGINE=snowflake)")
-    return settings, SnowflakeClient(settings.snowflake, settings.snowflake.loader)
+    if settings.warehouse_engine == "databricks":
+        from recon.warehouse.databricks_client import DatabricksClient
+
+        return settings, DatabricksClient(settings.databricks, settings.databricks.loader)
+    if settings.warehouse_engine == "snowflake":
+        from recon.warehouse.snowflake_client import SnowflakeClient
+
+        return settings, SnowflakeClient(settings.snowflake, settings.snowflake.loader)
+    raise RuntimeError(f"recon_daily runs on Snowflake or Databricks, not {settings.warehouse_engine}")
 
 
 def make_daily(client: dict):
@@ -83,17 +90,23 @@ def make_daily(client: dict):
         catchup=False,
         max_active_runs=1,  # backfills: pass --max-active-runs 1 too (make airflow-backfill does)
         default_args={"retries": 1, "retry_delay": timedelta(minutes=1)},
-        tags=["recon", "snowflake", f"client:{client['tenant_id']}"],
+        tags=["recon", client["engine"], f"client:{client['tenant_id']}"],
         doc_md=__doc__,
     )
     def recon_daily():
         @task(pool=POOL)
         def load_new_messages() -> dict:
-            from recon.orchestration import load_new_messages as load
-
-            settings, wh = snowflake_loader(client)
+            settings, wh = client_loader(client)
             try:
-                stats = load(wh, settings, group_id=client["consumer_group"], log=log.info)
+                if client["ingest"] == "files":  # daily exports in the client's volume (Slice 12)
+                    from recon.landing import load_from_volume
+
+                    s = load_from_volume(wh, settings, log=log.info)
+                    stats = {"received": s.received, "rows_inserted": s.rows_inserted, "rejected": s.rejected}
+                else:
+                    from recon.orchestration import load_new_messages as load
+
+                    stats = load(wh, settings, group_id=client["consumer_group"], log=log.info)
             finally:
                 wh.close()
             log.info("%s loaded: %s", client["tenant_id"], stats)
@@ -106,9 +119,10 @@ def make_daily(client: dict):
 
             day = as_of_date()
             use_client(client)  # dbt reads this client's database, loader user and key from the env
-            summary = dbt_summary(build("snowflake", day, Path(f"/tmp/recon_dbt/{client['tenant_id']}/{day}")))
-            log.info("%s: dbt build --target snowflake --vars as_of=%s: %s", client["tenant_id"], day, summary)
-            _, wh = snowflake_loader(client)
+            target = client["engine"]  # snowflake or databricks: the dbt target of the same name
+            summary = dbt_summary(build(target, day, Path(f"/tmp/recon_dbt/{client['tenant_id']}/{day}")))
+            log.info("%s: dbt build --target %s --vars as_of=%s: %s", client["tenant_id"], target, day, summary)
+            _, wh = client_loader(client)
             try:
                 snap = snapshot_marts(wh, day)
             finally:
@@ -121,7 +135,7 @@ def make_daily(client: dict):
         def recheck_pending() -> dict:
             from recon.orchestration import recheck_pending as recheck
 
-            _, wh = snowflake_loader(client)
+            _, wh = client_loader(client)
             try:
                 return recheck(wh, as_of_date())
             finally:
@@ -131,7 +145,7 @@ def make_daily(client: dict):
         def summary(recheck: dict) -> dict:
             from recon.orchestration import summarize, summary_lines
 
-            _, wh = snowflake_loader(client)
+            _, wh = client_loader(client)
             try:
                 s = summarize(wh, as_of_date(), recheck)
             finally:

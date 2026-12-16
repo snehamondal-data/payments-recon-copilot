@@ -93,7 +93,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
-  # Brightwell's own MCP server (Slice 11): only Brightwell's agent key, its own token, its own database.
+  # Brightwell's own MCP server (Slices 11-12). Brightwell is on Databricks: no key file at all. Its settings come
+  # from tenants/brightwell.yml in the image, and its only credential is the agent's OAuth secret, from
+  # secrets/brightwell/databricks_agent.env. The server refuses to start if the loader's secret is set here.
   mcp-brightwell:
     profiles: ["mcp"]
     build:
@@ -103,20 +105,14 @@ services:
     environment:
       TENANT_ID: brightwell
       TENANT_NAME: Brightwell
-      WAREHOUSE_ENGINE: snowflake
-      SNOWFLAKE_ACCOUNT: ${SNOWFLAKE_ACCOUNT:-}
-      SNOWFLAKE_WAREHOUSE: ${SNOWFLAKE_WAREHOUSE:-RECON_WH}
-      SNOWFLAKE_DATABASE: RECON_BRIGHTWELL
-      SNOWFLAKE_AGENT_USER: RECON_BRIGHTWELL_AGENT
-      SNOWFLAKE_AGENT_ROLE: RECON_BRIGHTWELL_AGENT_ROLE
-      SNOWFLAKE_AGENT_KEY_PATH: /run/keys/recon_agent_rsa_key.p8
-      # Never mounted here. The server checks on every start that this path does not exist.
-      SNOWFLAKE_LOADER_KEY_PATH: /run/keys/recon_loader_rsa_key.p8
+      WAREHOUSE_ENGINE: databricks
       COPILOT_HIDE_REASON_CODE: ${COPILOT_HIDE_REASON_CODE:-false}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN_BRIGHTWELL:-}
       MCP_ACCESS_LOG: /var/log/recon_mcp/mcp_access.jsonl
+    env_file:
+      - path: ./secrets/brightwell/databricks_agent.env
+        required: false
     volumes:
-      - ./secrets/brightwell/recon_agent_rsa_key.p8:/run/keys/recon_agent_rsa_key.p8:ro
       - mcp-logs-brightwell:/var/log/recon_mcp
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

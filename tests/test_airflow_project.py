@@ -19,8 +19,9 @@ def test_the_image_never_receives_keys_or_repo_code():
 def test_the_scheduler_gets_only_the_loader_key():
     override = (AIRFLOW / "docker-compose.override.yml").read_text()
     assert "../secrets/recon_loader_rsa_key.p8:/opt/recon/secrets/recon_loader_rsa_key.p8:ro" in override
-    assert override.count("../secrets") == 2 and override.count("env_file") == 1  # one loader key per client
-    assert "../secrets/brightwell/recon_loader_rsa_key.p8:/opt/recon/secrets/brightwell/recon_loader_rsa_key.p8:ro" in override
+    assert override.count("../secrets") == 2 and override.count("env_file") == 1  # one loader credential per client
+    # Brightwell is on Databricks (Slice 12): its loader's OAuth secret file, never its agent's.
+    assert "path: ../secrets/brightwell/databricks_loader.env" in override and "databricks_agent" not in override
     assert "recon_agent_rsa_key" not in override and "../secrets:" not in override  # not the folder
     assert "MCP_URL: http://recon-mcp:8765/mcp" in override
     assert "KAFKA_BOOTSTRAP: kafka:19092" in override  # the broker's internal listener
@@ -79,15 +80,20 @@ def test_triage_only_proposes_and_defaults_to_the_scripted_model():
     assert 'outlets=[snapshot]' in (AIRFLOW / "dags" / "recon_daily.py").read_text()
 
 
-def test_each_clients_mcp_container_gets_only_its_own_agent_key_and_token():
+def test_each_clients_mcp_container_gets_only_its_own_agent_credential():
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
-    for name, tenant, folder in (("mcp", "tallyline", "./secrets/"), ("mcp-brightwell", "brightwell", "./secrets/brightwell/")):
-        keys = [v for v in services[name]["volumes"] if ".p8" in v]
-        assert keys == [f"{folder}recon_agent_rsa_key.p8:/run/keys/recon_agent_rsa_key.p8:ro"]
-        assert services[name]["environment"]["TENANT_ID"] == tenant
-    tally, bright = services["mcp"]["environment"], services["mcp-brightwell"]["environment"]
-    assert tally["MCP_AUTH_TOKEN"] != bright["MCP_AUTH_TOKEN"]  # different variables, so different tokens
-    assert bright["SNOWFLAKE_DATABASE"] == "RECON_BRIGHTWELL" and bright["SNOWFLAKE_AGENT_ROLE"] == "RECON_BRIGHTWELL_AGENT_ROLE"
+    tally, bright = services["mcp"], services["mcp-brightwell"]
+    # Tallyline on Snowflake: only its agent key file.
+    assert [v for v in tally["volumes"] if ".p8" in v] == [
+        "./secrets/recon_agent_rsa_key.p8:/run/keys/recon_agent_rsa_key.p8:ro"]
+    # Brightwell on Databricks: no key file at all, only its agent's OAuth secret file, optional.
+    assert not [v for v in bright["volumes"] if "secrets" in v]
+    assert bright["env_file"] == [{"path": "./secrets/brightwell/databricks_agent.env", "required": False}]
+    assert "env_file" not in tally  # Tallyline's server never reads .env
+    assert tally["environment"]["TENANT_ID"] == "tallyline" and bright["environment"]["TENANT_ID"] == "brightwell"
+    assert bright["environment"]["WAREHOUSE_ENGINE"] == "databricks"
+    assert tally["environment"]["MCP_AUTH_TOKEN"] != bright["environment"]["MCP_AUTH_TOKEN"]
+    assert "COPY tenants /opt/recon/tenants" in (ROOT / "docker" / "mcp.Dockerfile").read_text()
 
 
 def test_the_airflow_client_list_is_in_sync_with_tenants():
@@ -101,5 +107,14 @@ def test_the_airflow_client_list_is_in_sync_with_tenants():
 
 def test_the_airflow_client_list_holds_no_secrets():
     text = (AIRFLOW / "include" / "clients.json").read_text()
-    assert "PRIVATE KEY" not in text and "agent_rsa_key" not in text
+    assert "PRIVATE KEY" not in text and "agent_rsa_key" not in text and "SECRET" not in text
     assert all(token.isupper() for token in re.findall(r'"mcp_token_env": "([^"]+)"', text))  # a variable name only
+
+
+def test_each_client_runs_on_its_own_platform_in_airflow():
+    import json
+
+    clients = {c["tenant_id"]: c for c in json.loads((AIRFLOW / "include" / "clients.json").read_text())}
+    assert clients["tallyline"]["engine"] == "snowflake" and clients["tallyline"]["ingest"] == "kafka"
+    assert clients["brightwell"]["engine"] == "databricks" and clients["brightwell"]["ingest"] == "files"
+    assert "DBT_DATABRICKS_BIN" in (AIRFLOW / "Dockerfile").read_text()

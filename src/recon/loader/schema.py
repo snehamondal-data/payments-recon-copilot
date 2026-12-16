@@ -85,11 +85,29 @@ SOURCE_TABLES = (
 )
 
 
+def databricks_ddl(statement: str) -> str:
+    """The DuckDB DDL in Databricks SQL: STRING and TIMESTAMP types, backtick-quoted reserved words, no
+    enforced primary keys (the loader's MERGE on the key columns keeps rows unique, as on Snowflake), and the
+    Delta table feature that column defaults need."""
+    import re
+
+    s = statement.replace("TIMESTAMPTZ", "TIMESTAMP").replace("BLOB", "BINARY")
+    s = re.sub(r"\bVARCHAR\b", "STRING", s)
+    s = s.replace('"partition"', "`partition`").replace('"offset"', "`offset`")
+    s = re.sub(r"\s+PRIMARY KEY(?=[,\n)])", " NOT NULL", s)    # column-level: a key is never null
+    s = re.sub(r",\s*PRIMARY KEY \([^)]*\)\)$", ")", s)          # table-level: ..., PRIMARY KEY (a, b))
+    if "DEFAULT" in s:
+        s += " TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')"
+    return s
+
+
 def ddl(dialect: str) -> list[str]:
     """The same tables on Snowflake, with its type names. Its schemas come from snowflake/setup.sql, and its
     primary keys are not enforced (the loader's MERGE on the same key columns is what keeps them unique)."""
     if dialect == "duckdb":
         return DDL
+    if dialect == "databricks":  # its schemas come from databricks/setup.sql
+        return [databricks_ddl(s) for s in DDL if not s.startswith("CREATE SCHEMA")]
     return [s.replace("TIMESTAMPTZ", "TIMESTAMP_TZ").replace("BLOB", "BINARY")
             for s in DDL if not s.startswith("CREATE SCHEMA")]
 

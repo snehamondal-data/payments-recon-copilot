@@ -1,8 +1,9 @@
 # On Databricks: how this would be built there
 
-> **Design note, not built.** This project runs on Kafka, DuckDB/Snowflake, dbt and Airflow. This page
-> maps each part to the Databricks pieces I would use if the customer's data lived on Databricks. Nothing
-> here has been run, and no result on this page is measured.
+> **Partly built.** Brightwell, the second client, runs on Databricks (Free Edition) since Slice 12: daily files
+> into its volume, the same loader and contracts, dbt on Databricks, two service principals and Unity Catalog
+> grants (see the README, "Brightwell on Databricks"). The rest of this page maps the parts that are not built
+> there yet. Rows marked *(built)* exist; the others have not been run.
 
 ## What stays the same
 
@@ -20,11 +21,11 @@ The platform changes, but these rules don't, because they are what make the copi
 
 | Part today | On Databricks | What changes |
 |---|---|---|
-| Kafka topics, loader with schema contracts, dead-letter queue | Spark Structured Streaming reading the same Kafka topics into bronze Delta tables; invalid messages to a quarantine table | Checkpoints replace manual offset commits |
-| Idempotent load (`MERGE ... WHEN NOT MATCHED` on `event_id`) | Delta `MERGE` on the same keys | Same pattern; replaying the history should still insert 0 rows |
-| dbt matching, T+2 windows, reason codes | Lakeflow pipeline with data-quality expectations, or the same dbt project run as a Databricks job | The matching rules don't change; they're plain SQL |
+| Kafka topics, loader with schema contracts, dead-letter queue | *(built, as files)* daily exports in a volume, through the same contracts and dead-letter log; at volume, Spark Structured Streaming reading the same Kafka topics into bronze Delta tables; invalid messages to a quarantine table | Checkpoints replace manual offset commits |
+| Idempotent load (`MERGE ... WHEN NOT MATCHED` on `event_id`) | *(built)* Delta `MERGE` on the same keys | Same pattern; replaying the history should still insert 0 rows |
+| dbt matching, T+2 windows, reason codes | *(built)* the same dbt project on Databricks; later, a Lakeflow pipeline with expectations | The matching rules don't change; they're plain SQL |
 | Exceptions queue (marts) | Gold Delta tables in Unity Catalog | Same tables, governed in one catalog |
-| Least-privilege Snowflake roles, key-pair users | Unity Catalog grants for a service principal that can only `SELECT` the raw, reference and gold schemas | No keys mounted in containers (see the known limitation below) |
+| Least-privilege Snowflake roles, key-pair users | *(built)* Unity Catalog grants for a service principal that can only `SELECT` the raw, reference and gold schemas | No keys mounted in containers (see the known limitation below) |
 | Six typed read-only tools, MCP server | The same six tools as parameterised functions the agent can call, governed by Unity Catalog permissions | Every tool call is checked by the catalog's permissions as well as the agent's code |
 | Copilot loop on the Anthropic API | Agent built with Databricks' agent tooling (Agent Bricks or the agent framework), model behind Model Serving | Model Serving gives one place for rate limits, usage tracking and swapping models |
 | Audit log | MLflow tracing for every step, plus the resolutions table in Delta | Traces show every tool call and model step, not just the final proposal |
@@ -43,9 +44,8 @@ that the normal path, not an automatic one.
 
 ## More than one client
 
-This repo gives each client its own database, users, roles, keys and MCP server (Slice 11). On Databricks
-the same wall would be one Unity Catalog catalog per client and one service principal per client, with each
-principal granted only on its own catalog. The checks would stay in code too: each agent opens only data
+*(built)* Brightwell has its own catalog, `recon_brightwell`, and its own two service principals, each granted
+only on that catalog; BROWSE is revoked from all account users, so other clients cannot even see its table names. The checks would stay in code too: each agent opens only data
 stamped for its own client, so a wrong setting fails loudly instead of answering from another client's data.
 
 ## One thing I'd add for real users

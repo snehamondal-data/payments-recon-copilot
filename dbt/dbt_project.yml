@@ -32,3 +32,8 @@ models:
     semantic:
       +schema: marts
       +materialized: table
+
+# Slice 12: this project's databricks__listagg (macros/portability.sql) before dbt's own.
+dispatch:
+  - macro_namespace: dbt
+    search_order: [recon, dbt]

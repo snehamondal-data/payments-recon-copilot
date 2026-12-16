@@ -46,3 +46,4 @@ secrets/
 
 # Per-client data (Slice 11): every client other than the first keeps its warehouse here
 tenant_data/
+.venv-dbt-databricks/

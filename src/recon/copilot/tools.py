@@ -147,6 +147,19 @@ class ReadOnlyWarehouse:
         self.pinned_as_of = None if as_of is None else date.fromisoformat(str(as_of))
         return self
 
+    @classmethod
+    def databricks(cls, dbx, *, hide_reason_code: bool = False, as_of: date | None = None) -> ReadOnlyWarehouse:
+        """Logs in as the client's agent service principal, never the loader: connect() refuses any other
+        identity, and Unity Catalog grants that principal SELECT only (databricks/setup.sql)."""
+        from recon.warehouse.databricks_client import connect
+
+        self = cls.__new__(cls)
+        self.con = connect(dbx, dbx.agent)
+        self.hide_reason_code = hide_reason_code
+        self.engine = "databricks"
+        self.pinned_as_of = None if as_of is None else date.fromisoformat(str(as_of))
+        return self
+
     def close(self) -> None:
         self.con.close()
 
@@ -156,12 +169,19 @@ class ReadOnlyWarehouse:
             user, role, secondary = self._query(
                 "SELECT CURRENT_USER() AS u, CURRENT_ROLE() AS r, CURRENT_SECONDARY_ROLES() AS s")[0].values()
             return {"engine": "snowflake", "user": user, "role": role, "secondary_roles": json.loads(secondary)}
+        if self.engine == "databricks":
+            user = self._query("SELECT current_user() AS u")[0]["u"]
+            return {"engine": "databricks", "service_principal": user, "catalog": self._query(
+                "SELECT current_catalog() AS c")[0]["c"]}
         read_only = self._query("SELECT current_setting('access_mode') AS m")[0]["m"]
         return {"engine": "duckdb", "access_mode": read_only, "pinned_as_of": self.as_of() if self.pinned_as_of else None}
 
     def _query(self, sql: str, params: tuple = (), limit: int | None = None) -> list[dict[str, Any]]:
         if self.engine == "duckdb":
             cur = self.con.execute(sql, params)
+        elif self.engine == "databricks":
+            cur = self.con.cursor()  # native positional parameters: ? as written
+            cur.execute(sql, list(params) if params else None)
         else:
             from recon.warehouse.snowflake_client import to_pyformat
 

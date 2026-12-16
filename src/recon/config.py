@@ -38,7 +38,31 @@ class SnowflakeSettings:
             raise ValueError("the loader and the agent must be different Snowflake users with different roles")
 
 
-WAREHOUSE_ENGINES = ("duckdb", "snowflake")
+@dataclass(frozen=True)
+class DatabricksLogin:
+    """A service principal: OAuth machine-to-machine with its application (client) ID and an OAuth secret."""
+
+    client_id: str
+    client_secret: str = field(default="", repr=False)  # from .env only; never printed
+
+
+@dataclass(frozen=True)
+class DatabricksSettings:
+    """Slice 12: a client on Databricks. Two service principals, like the two Snowflake users: the loader
+    (writes the client's catalog) and the agent (SELECT only on raw, ref and marts)."""
+
+    host: str
+    http_path: str  # the SQL warehouse's HTTP path (Connection details)
+    catalog: str
+    loader: DatabricksLogin
+    agent: DatabricksLogin
+
+    def __post_init__(self) -> None:
+        if self.loader.client_id and self.loader.client_id == self.agent.client_id:
+            raise ValueError("the loader and the agent must be different Databricks service principals")
+
+
+WAREHOUSE_ENGINES = ("duckdb", "snowflake", "databricks")
 
 
 @dataclass(frozen=True)
@@ -78,6 +102,7 @@ class Settings:
     # Snowflake (Slice 5). The engine picks where the loader writes and where the copilot reads.
     warehouse_engine: str = "duckdb"
     snowflake: SnowflakeSettings | None = None
+    databricks: DatabricksSettings | None = None
 
     def __post_init__(self) -> None:
         if self.warehouse_engine not in WAREHOUSE_ENGINES:
@@ -95,6 +120,13 @@ class Settings:
 
     def topic(self, logical_name: str) -> str:
         return f"{self.topic_prefix}{logical_name}"
+
+
+def _databricks_secret(env: Mapping[str, str], role: str) -> str:
+    """A Databricks client's OAuth secret: <TENANT>_DATABRICKS_<ROLE>_SECRET, from that client's own secret file
+    (secrets/<tenant>/databricks_<role>.env, see recon.tenancy.load_secret_file), or the plain name."""
+    tenant = env.get("TENANT_ID", "tallyline").upper()
+    return env.get(f"{tenant}_DATABRICKS_{role}_SECRET") or env.get(f"DATABRICKS_{role}_CLIENT_SECRET", "")
 
 
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
@@ -125,6 +157,13 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         triage_model_mode=env.get("TRIAGE_MODEL_MODE", "fake"),
         semantic_manifest_path=Path(env.get("SEMANTIC_MANIFEST_PATH", "dbt/target/semantic_manifest.json")),
         warehouse_engine=env.get("WAREHOUSE_ENGINE", "duckdb"),
+        databricks=DatabricksSettings(
+            host=env.get("DATABRICKS_HOST", ""),
+            http_path=env.get("DATABRICKS_HTTP_PATH", ""),
+            catalog=env.get("DATABRICKS_CATALOG", ""),
+            loader=DatabricksLogin(env.get("DATABRICKS_LOADER_CLIENT_ID", ""), _databricks_secret(env, "LOADER")),
+            agent=DatabricksLogin(env.get("DATABRICKS_AGENT_CLIENT_ID", ""), _databricks_secret(env, "AGENT")),
+        ),
         snowflake=SnowflakeSettings(
             account=env.get("SNOWFLAKE_ACCOUNT", ""),
             warehouse=env.get("SNOWFLAKE_WAREHOUSE", "RECON_WH"),

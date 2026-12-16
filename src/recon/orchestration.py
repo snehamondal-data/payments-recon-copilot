@@ -89,7 +89,13 @@ def _ddl(dialect: str) -> list[str]:
 
 
 def ensure_tables(wh: WarehouseClient) -> None:
-    for statement in _ddl(wh.dialect):
+    if wh.dialect == "databricks":
+        from recon.loader.schema import databricks_ddl
+
+        statements = [databricks_ddl(s) for s in _ddl("duckdb")]
+    else:
+        statements = _ddl(wh.dialect)
+    for statement in statements:
         wh.execute(statement)
 
 
@@ -100,10 +106,13 @@ def _rows(wh: WarehouseClient, sql: str, columns: tuple[str, ...], params: tuple
 def _replace(wh: WarehouseClient, table: str, columns: tuple[str, ...], as_of: date, records: list[tuple]) -> None:
     """Replace one date's rows. The caller holds the transaction."""
     wh.execute(f"DELETE FROM {table} WHERE as_of_date = ?", (as_of,))
-    if records:
-        row = "(" + ", ".join(["?"] * len(columns)) + ")"
-        wh.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES {', '.join([row] * len(records))}",
-                   [v for r in records for v in r])
+    row = "(" + ", ".join(["?"] * len(columns)) + ")"
+    max_params = getattr(wh, "max_params", None)  # Databricks caps parameters per statement
+    size = max(1, max_params // len(columns)) if max_params else max(1, len(records))
+    for i in range(0, len(records), size):
+        chunk = records[i:i + size]
+        wh.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES {', '.join([row] * len(chunk))}",
+                   [v for r in chunk for v in r])
 
 
 # --- load ----------------------------------------------------------------------

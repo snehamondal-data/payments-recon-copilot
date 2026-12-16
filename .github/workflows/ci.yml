@@ -25,7 +25,7 @@ jobs:
         # Agents (and people) sometimes get to green by deleting or skipping tests. Fail if the
         # number of collected tests falls below the floor. Raise MIN_TESTS when you add tests.
         env:
-          MIN_TESTS: "422"
+          MIN_TESTS: "437"
         run: |
           n=$(python -m pytest --collect-only -q | tail -1 | grep -oE '^[0-9]+')
           echo "collected $n tests (floor $MIN_TESTS)"

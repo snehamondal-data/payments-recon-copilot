@@ -69,6 +69,13 @@ class RefuseToStart(RuntimeError):
 
 def check_agent_identity(settings: Settings) -> None:
     """Raise RefuseToStart unless the warehouse would be opened read-only, as the agent, away from the answers."""
+    if settings.warehouse_engine == "databricks":
+        dbx = settings.databricks
+        if not dbx.agent.client_id or not dbx.agent.client_secret:
+            raise RefuseToStart("refusing to start: no agent service principal (client ID and secret) configured")
+        if dbx.agent.client_id == dbx.loader.client_id:
+            raise RefuseToStart(f"refusing to start: {dbx.agent.client_id} is the loader's service principal")
+        return
     if settings.warehouse_engine == "snowflake":
         sf = settings.snowflake
         agent, loader = sf.agent, sf.loader
@@ -105,6 +112,12 @@ def check_http_mode(settings: Settings) -> None:
     server verifies on every start, instead of something the compose file promises."""
     if len(settings.mcp_auth_token) < MIN_TOKEN_LENGTH:
         raise RefuseToStart(f"refusing to start: MCP_AUTH_TOKEN must be at least {MIN_TOKEN_LENGTH} characters")
+    if settings.warehouse_engine == "databricks":
+        # No key files on Databricks: the wall is that the loader's OAuth secret never reaches this container.
+        if settings.databricks.loader.client_secret:
+            raise RefuseToStart("refusing to start: the loader's Databricks secret is set here; run the server "
+                                "where only the agent's secret is")
+        return
     if settings.warehouse_engine != "snowflake":
         return  # DuckDB has no keys; the read-only file and the ground-truth checks still apply
     agent_key = settings.snowflake.agent.key_path
@@ -120,7 +133,11 @@ def check_http_mode(settings: Settings) -> None:
 
 def open_agent_warehouse(settings: Settings) -> ReadOnlyWarehouse:
     check_agent_identity(settings)
-    if settings.warehouse_engine == "snowflake":
+    if settings.warehouse_engine == "databricks":
+        # connect() also checks current_user() is the agent's service principal.
+        warehouse = ReadOnlyWarehouse.databricks(settings.databricks, hide_reason_code=settings.copilot_hide_reason_code,
+                                                 as_of=settings.copilot_as_of)
+    elif settings.warehouse_engine == "snowflake":
         # connect() also checks the session holds exactly the agent role, with secondary roles off.
         warehouse = ReadOnlyWarehouse.snowflake(settings.snowflake, hide_reason_code=settings.copilot_hide_reason_code,
                                                 as_of=settings.copilot_as_of)
@@ -321,6 +338,19 @@ def main(settings: Settings | None = None, argv: list[str] | None = None) -> int
     from dotenv import load_dotenv
 
     load_dotenv()
+    import os
+
+    from recon.tenancy import load_secret_file
+
+    tenant_id = os.environ.get("TENANT_ID", "tallyline")
+    load_secret_file(tenant_id, "agent")  # the agent's secret only, never the loader's
+    try:  # the client's own (non-secret) settings from tenants/<id>.yml, under anything already set
+        from recon.tenancy import load_tenants
+
+        for key, value in load_tenants()[tenant_id].env().items():
+            os.environ.setdefault(key, value)
+    except (KeyError, FileNotFoundError, ImportError):
+        pass
     parser = argparse.ArgumentParser(prog="python -m recon.mcp_server")
     parser.add_argument("--http", action="store_true", help="serve over HTTP instead of stdio")
     parser.add_argument("--host", default="127.0.0.1")

@@ -70,7 +70,7 @@ def make_triage(client: dict):
         catchup=False,
         max_active_runs=1,  # one triage at a time, so two runs never race to propose for the same exception
         default_args={"retries": 1, "retry_delay": timedelta(minutes=1)},
-        tags=["recon", "snowflake", "copilot", f"client:{client['tenant_id']}"],
+        tags=["recon", client["engine"], "copilot", f"client:{client['tenant_id']}"],
         doc_md=__doc__,
     )
     def recon_triage():
@@ -85,8 +85,8 @@ def make_triage(client: dict):
             settings = load_settings()
             if settings.tenant_id != client["tenant_id"]:
                 raise RuntimeError(f"settings are for {settings.tenant_id}, not {client['tenant_id']}")
-            if settings.warehouse_engine != "snowflake":
-                raise RuntimeError("recon_triage runs on Snowflake only (WAREHOUSE_ENGINE=snowflake)")
+            if settings.warehouse_engine not in ("snowflake", "databricks"):
+                raise RuntimeError(f"recon_triage runs on Snowflake or Databricks, not {settings.warehouse_engine}")
             dates = [date.fromisoformat(d) for d in as_of_dates(snapshot)]
             log.info("%s: triaging %s in %s mode", client["tenant_id"], [d.isoformat() for d in dates],
                      settings.triage_model_mode)

@@ -1,9 +1,17 @@
-# The second client (Slice 11): onboarded with this file only. Fictional company, synthetic data.
-# Its own data folder, Kafka topics, Snowflake database, users, roles, keys (secrets/brightwell/) and MCP port.
+# The second client (Slice 11), on Databricks (Slice 12): it already runs Databricks, so we meet it there.
+# Onboarded with this file only. Fictional company, synthetic data.
+# Its own data folder, topic prefix, Unity Catalog catalog, two service principals, secrets folder and MCP port.
 tenant_id: brightwell
 display_name: Brightwell
 seed: 7
 topic_prefix: "brightwell."
 data_dir: tenant_data/brightwell
-snowflake_database: RECON_BRIGHTWELL
 mcp_port: 8766
+platform: databricks
+databricks_catalog: recon_brightwell
+# Not secret. Fill these in from your workspace (see README, Slice 12):
+databricks_host: ""                 # e.g. dbc-1234abcd-5678.cloud.databricks.com (no https://)
+databricks_http_path: ""            # SQL Warehouses -> Starter Warehouse -> Connection details -> HTTP path
+databricks_loader_client_id: ""     # recon-brightwell-loader -> Configurations -> Application ID
+databricks_agent_client_id: ""      # recon-brightwell-agent  -> Configurations -> Application ID
+# The OAuth secrets never go here. They go in secrets/brightwell/databricks_loader.env and databricks_agent.env.

@@ -16,9 +16,9 @@ code that forces escalation on ambiguous cases, there are 0 unsafe proposals on 
 on its own the model made 1, so that guarantee comes from the guard rail, not from the model. A harder
 test, with two problems on one payment, exposed a gap that is now fixed: across 35 planted cases
 there are 0 unsafe proposals, at the cost of 2 unnecessary escalations. The read-only tools also run as an MCP server in its own container, and a
-second client, Brightwell, runs on the same code from one config file with its own warehouse, identities,
-keys and server; an Airflow workflow triages new exceptions into a human-approval queue. **All data is synthetic**, and
-Kafka, Snowflake and Airflow run at project scale, not in production.
+second client, Brightwell, runs on the same code on the platform it already uses, Databricks, with its own
+catalog, service principals and server; an Airflow workflow triages new exceptions into a human-approval queue.
+**All data is synthetic**, and Kafka, Snowflake, Databricks (Free Edition) and Airflow run at project scale, not in production.
 
 ## Architecture
 
@@ -444,7 +444,7 @@ fixes and stopped with 30 left over, for $0.041.
   with no password, and tests probe every kind of write. New Snowflake users default to
   `DEFAULT_SECONDARY_ROLES = ('ALL')`, so a session quietly holds every role granted to the user; the
   role tests caught it, and every connection now runs `USE SECONDARY ROLES NONE` and refuses to continue
-  unless it holds exactly one role. Each client (Slice 11) has its own database, users, roles and keys, so
+  unless it holds exactly one role. Each client (Slices 11-12) has its own database or catalog, identities and credentials, so
   one client's agent role has no grant at all on another client's data, and the loader stamps every warehouse
   with its client so a misconfigured server refuses to start instead of serving the wrong client.
 - **Scheduling the copilot, now that it only proposes (a reversal).** Until Slice 9 the copilot was
@@ -482,7 +482,8 @@ make test                 # the default suite: no Docker, no API calls, no Snowf
 ```
 
 - **Evals:** `python -m recon.evals estimate`, then `run` (costs API money; see [Results](#copilot-evals)).
-- **Tests:** the default suite is **422** tests (`make test`). Separately: **11** Airflow DAG tests
+- **Tests:** the default suite is **437** tests (`make test`). Brightwell's live Databricks checks are opt-in
+  (`pytest -m databricks tests/databricks`, 15 tests). Separately: **11** Airflow DAG tests
   (`make airflow-test`, in the Astro container) and **37** opt-in tests: 35 on Snowflake
   (`make test-snowflake`), 1 that needs the Kafka broker and 1 that calls the API.
 - **Snowflake:** one-time setup in [Snowflake](#snowflake-slice-5), then `make parity` and `make test-snowflake`.
@@ -973,12 +974,13 @@ The same code serves more than one client, and nothing that holds data is shared
 
 | Each client gets its own | Tallyline (first client) | Brightwell |
 |---|---|---|
-| Warehouse | `data/warehouse.duckdb`, Snowflake `RECON` | `tenant_data/brightwell/`, Snowflake `RECON_BRIGHTWELL` |
-| Agent identity (read-only) | `RECON_AGENT` / `RECON_AGENT_ROLE` | `RECON_BRIGHTWELL_AGENT` / `RECON_BRIGHTWELL_AGENT_ROLE` |
-| Loader identity | `RECON_LOADER` / `RECON_LOADER_ROLE` | `RECON_BRIGHTWELL_LOADER` / `RECON_BRIGHTWELL_LOADER_ROLE` |
-| Keys | `secrets/` | `secrets/brightwell/` |
-| Kafka topics | `processor.events`, ... | `brightwell.processor.events`, ... |
-| MCP server | `recon-mcp`, its own token | `recon-mcp-brightwell`, its own token |
+| Platform | Snowflake (and DuckDB locally) | Databricks (and DuckDB locally), Slice 12 |
+| Warehouse | `data/warehouse.duckdb`, Snowflake `RECON` | `tenant_data/brightwell/`, Unity Catalog `recon_brightwell` |
+| Agent identity (read-only) | `RECON_AGENT` / `RECON_AGENT_ROLE` | service principal `recon-brightwell-agent` (SQL access only) |
+| Loader identity | `RECON_LOADER` / `RECON_LOADER_ROLE` | service principal `recon-brightwell-loader` |
+| Credentials | key pairs in `secrets/` | OAuth secrets in `secrets/brightwell/`, one file per role |
+| Data arrives | Kafka: `processor.events`, ... | daily export files in its volume `recon_brightwell.landing.exports` |
+| MCP server | `recon-mcp`, its agent key only, its own token | `recon-mcp-brightwell`, its agent secret only, its own token |
 | Airflow DAGs | `recon_daily`, `recon_triage` | `recon_daily_brightwell`, `recon_triage_brightwell` |
 
 **How the walls are enforced, not just configured:**
@@ -988,18 +990,19 @@ The same code serves more than one client, and nothing that holds data is shared
 - The loader stamps each warehouse with its client (`ref.tenant`) and refuses to load into one stamped for
   another. Each MCP server refuses to start on a warehouse not stamped for its own client, and runs only as
   its own client's agent role.
-- On Snowflake, `python -m recon.tenancy snowflake-sql brightwell` renders `snowflake/setup.sql` for the client:
-  its own database, users and roles, with the agent's grants limited to SELECT on its own database. Only the
-  compute warehouse (`RECON_WH`) and its resource monitor are shared.
+- On Snowflake, `python -m recon.tenancy snowflake-sql <id>` renders `snowflake/setup.sql` for a client: its own
+  database, users and roles, with the agent's grants limited to SELECT on its own database. On Databricks,
+  `python -m recon.tenancy databricks-sql <id>` renders `databricks/setup.sql`: its own catalog, BROWSE revoked from
+  all account users, and its agent limited to USE and SELECT on raw, ref and marts (Slice 12).
 - The agent's prompt names the client it works for; Tallyline's prompt text is unchanged.
-- 15 tests in `tests/copilot/test_tenants.py` build both clients' warehouses and check each wall, including
-  that Brightwell's agent cannot fetch a Tallyline record and that each server refuses the other's warehouse.
+- `tests/copilot/test_tenants.py` builds both clients' warehouses and checks each wall, including that
+  Brightwell's agent cannot fetch a Tallyline record and that each server refuses the other's warehouse.
 
 **Airflow, one schedule per client.** `python -m recon.tenancy airflow-clients` turns `tenants/` into
 `airflow/include/clients.json` (names, paths and URLs; no keys or tokens), and the DAG files build one
 `recon_daily` and one `recon_triage` per client from it. Each task first switches its process to its own
-client: database, loader user and key, Kafka topics and consumer group, MCP container and token. The
-scheduler holds each client's loader key and no agent key. Each client's triage runs only on its own
+client: platform, database or catalog, loader credential, Kafka topics or landing volume, MCP container and
+token. The scheduler holds each client's loader credential and no agent credential. Each client's triage runs only on its own
 client's snapshot asset. A test fails if `clients.json` drifts from `tenants/`.
 
 **Onboarding a client:** add `tenants/<id>.yml`; `make tenants`; add its prefix to the Kafka topic list in
@@ -1008,6 +1011,40 @@ Snowsight; `python -m recon.tenancy airflow-clients`; mount its loader key in
 `airflow/docker-compose.override.yml` and add its MCP service to `docker-compose.yml`; then run the generator
 with its env (`python -m recon.generator`, not `make generate`, which reads `.env` and would override the
 client's topic prefix) and the DAGs do the rest.
+
+### Brightwell on Databricks (Slice 12)
+
+Brightwell already runs Databricks, so it stays there: the same pipeline, rules, agent and evals, on the client's
+own platform. Everything the agent stands on is the same; only where the data lives changes.
+
+- **Data arrives as files.** Brightwell's processor, bank and ledger each drop one export a day into its volume
+  (`python -m recon.landing export`, then `upload`). The loader reads every new file and puts each line through
+  the same Sink as the Kafka path: the same contracts, the same dead-letter log, the same idempotent MERGE.
+  Tested: the files produce exactly the Kafka path's raw tables, the 8 bad messages included, and loading them
+  again inserts nothing. (Auto Loader would be the tool at thousands of files a day or streaming; for three small
+  files a day it would only duplicate the contract checks in Spark. The volume is still the landing zone.)
+- **dbt on Databricks.** The models are unchanged; the dialect macros gained Databricks spellings. dbt-databricks
+  pins older dbt-core and pydantic than this repo, so it has its own venv (`make venv-databricks`).
+- **Found on Spark before Databricks ever ran it.** Running the dbt project on open-source Spark (local, Java 21):
+  `rtrim(list, ',')` reads its arguments the other way round there and returned `''`, so a charge with two
+  problems lost its problem list. Now `trim_trailing` per engine. After the fix, all 66 dbt nodes passed on Spark
+  and the four marts matched DuckDB row for row (30 exceptions, 537 items, 500 matches, 3 pending). dbt's own
+  `listagg` also drops `ORDER BY` on Databricks; a project macro sorts instead.
+- **Identities.** Two service principals per client, OAuth machine-to-machine. The agent has the Databricks SQL
+  entitlement only (no workspace, no admin), a secret scoped to SQL, and USE/SELECT on raw, ref and marts. Each
+  connection checks `current_user()` is the principal it expects. The loader's and the agent's secrets are in
+  separate files, so the scheduler gets only the loader's and Brightwell's MCP container only the agent's; that
+  server refuses to start if it can see the loader's secret.
+- **Free Edition limits that shaped this.** Serverless only, one 2X-Small SQL warehouse, outbound internet limited
+  to trusted domains (so Databricks cannot reach a laptop's Kafka; files go to it instead), and no Agent Bricks
+  (the agent runs on our side through MCP). Unity Catalog has no DENY: the live test
+  `test_the_agent_cannot_reach_any_other_catalog` measures whether anything granted to all account users is
+  reachable by the agent.
+- **Run it:** fill in `tenants/brightwell.yml`, put the secrets in `secrets/brightwell/databricks_loader.env` and
+  `databricks_agent.env`, run `python -m recon.tenancy databricks-sql brightwell` in the SQL editor, then with
+  `eval "$(python -m recon.tenancy env brightwell)"` and `WAREHOUSE_ENGINE=databricks`: `python -m recon.generator
+  --no-publish`, `python -m recon.landing export`, `upload`, `load`, `make recon-databricks`, and
+  `pytest -m databricks tests/databricks`.
 
 ### Built in slices
 
@@ -1029,5 +1066,6 @@ client's topic prefix) and the DAGs do the rest.
 | 9e | The 35-case eval through MCP, the Snowflake check of the server's role, and this README pass |
 | 10 | The MCP server in its own container over HTTP: only the agent key, token auth, start-up checks; CI on every push |
 | 11 | A second client from one config file: its own data, identities, keys, topics, MCP server and Airflow DAGs, with checks and tests for the walls |
+| 12 | Brightwell on Databricks: daily files to a volume, dbt on Databricks, service principals and Unity Catalog grants, tested on Spark first |
 
 The full plan is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).

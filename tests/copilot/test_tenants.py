@@ -1,4 +1,5 @@
-"""Two clients, one platform (Slice 11): Tallyline (seed 42) and Brightwell (seed 7), and the walls between them.
+"""Two clients (Slice 11): Tallyline (seed 42, on Snowflake) and Brightwell (seed 7, on Databricks since Slice 12),
+and the walls between them.
 
 Each client has its own warehouse, stamped with its id by the loader. The agent for one client reaches data
 only through its own MCP server, which refuses to open a warehouse stamped for anyone else.
@@ -36,6 +37,13 @@ def tenants():
 
 
 @pytest.fixture(scope="session")
+def acme():
+    """A made-up second Snowflake client, for the Snowflake-only walls (Brightwell is on Databricks)."""
+    return Tenant(tenant_id="acme", display_name="Acme", seed=3, topic_prefix="acme.", data_dir="tenant_data/acme",
+                  mcp_port=8799, platform="snowflake", snowflake_database="RECON_ACME")
+
+
+@pytest.fixture(scope="session")
 def brightwell_db(tenants, tmp_path_factory):
     """Brightwell's own warehouse: its own seed, stamped for Brightwell by the same load path."""
     t = tenants["brightwell"]
@@ -59,10 +67,14 @@ def test_two_clients_and_no_shared_walls(tenants):
 
 def test_the_wall_check_catches_sharing(tenants):
     t = tenants["tallyline"]
-    copycat = Tenant(**(tenants["brightwell"].model_dump() | {"snowflake_database": t.snowflake_database,
+    copycat = Tenant(**(tenants["brightwell"].model_dump() | {"platform": "snowflake", "databricks_catalog": None,
+                                                              "snowflake_database": t.snowflake_database,
                                                               "mcp_port": t.mcp_port}))
     problems = wall_problems({"tallyline": t, "brightwell": copycat})
     assert any("snowflake_database" in p for p in problems) and any("mcp_port" in p for p in problems)
+    b = tenants["brightwell"].model_dump()
+    same_sp = Tenant(**(b | {"databricks_loader_client_id": "11111111", "databricks_agent_client_id": "11111111"}))
+    assert any("same service principal" in p for p in wall_problems({"brightwell": same_sp}))
     nested = Tenant(**(tenants["brightwell"].model_dump() | {"data_dir": "data/brightwell"}))
     assert any("inside tallyline" in p for p in wall_problems({"tallyline": t, "brightwell": nested}))
 
@@ -72,9 +84,13 @@ def test_brightwell_gets_its_own_everything(tenants):
     data = tenants["brightwell"].data_dir
     for key in ("DUCKDB_PATH", "GROUND_TRUTH_PATH", "COPILOT_DB_PATH", "MCP_ACCESS_LOG", "FX_RATES_PATH"):
         assert env[key].startswith(f"{data}/")
-    assert env["SNOWFLAKE_AGENT_KEY_PATH"].startswith("secrets/brightwell/")
-    assert env["SNOWFLAKE_LOADER_KEY_PATH"].startswith("secrets/brightwell/")
-    assert env["SNOWFLAKE_AGENT_ROLE"] == "RECON_BRIGHTWELL_AGENT_ROLE" and env["TOPIC_PREFIX"] == "brightwell."
+    assert env["DATABRICKS_CATALOG"] == "recon_brightwell" and env["TOPIC_PREFIX"] == "brightwell."
+    assert not [k for k in env if k.startswith("SNOWFLAKE_")]  # on Databricks: no Snowflake identity at all
+    assert not [k for k in env if "SECRET" in k]  # secrets never come from the config, only its own files
+    from recon.tenancy import secret_file
+
+    for role in ("loader", "agent"):
+        assert secret_file(tenants["brightwell"], role).relative_to(ROOT).parts[:2] == ("secrets", "brightwell")
 
 
 def test_the_first_client_keeps_its_original_settings(tenants):
@@ -120,12 +136,11 @@ def test_an_unstamped_warehouse_is_refused(tenants, tmp_path):
         open_agent_warehouse(settings)
 
 
-def test_each_server_runs_only_as_its_own_clients_agent_role(tenants):
+def test_each_snowflake_server_runs_only_as_its_own_clients_agent_role(acme):
     sf = {"WAREHOUSE_ENGINE": "snowflake", "SNOWFLAKE_ACCOUNT": "example"}
-    check_agent_identity(load_settings(tenants["brightwell"].env() | sf))
-    stolen = tenants["brightwell"].env() | sf | {"SNOWFLAKE_AGENT_ROLE": "RECON_AGENT_ROLE",
-                                                 "SNOWFLAKE_AGENT_USER": "RECON_AGENT"}
-    with pytest.raises(RefuseToStart, match="only runs as RECON_BRIGHTWELL_AGENT_ROLE"):
+    check_agent_identity(load_settings(acme.env() | sf))
+    stolen = acme.env() | sf | {"SNOWFLAKE_AGENT_ROLE": "RECON_AGENT_ROLE", "SNOWFLAKE_AGENT_USER": "RECON_AGENT"}
+    with pytest.raises(RefuseToStart, match="only runs as RECON_ACME_AGENT_ROLE"):
         check_agent_identity(load_settings(stolen))
 
 
@@ -182,16 +197,16 @@ def test_tallylines_prompt_text_is_unchanged():
 
 # --- Snowflake: one database, two users and two roles per client ------------------------------------------
 
-def test_brightwells_snowflake_setup_touches_only_its_own_objects(tenants):
-    sql = snowflake_sql(tenants["brightwell"], (ROOT / "snowflake" / "setup.sql").read_text())
-    assert "CREATE DATABASE IF NOT EXISTS RECON_BRIGHTWELL;" in sql
-    assert "CREATE USER IF NOT EXISTS RECON_BRIGHTWELL_AGENT" in sql and "{{RECON_BRIGHTWELL_AGENT_PUBLIC_KEY}}" in sql
+def test_a_snowflake_clients_setup_touches_only_its_own_objects(acme):
+    sql = snowflake_sql(acme, (ROOT / "snowflake" / "setup.sql").read_text())
+    assert "CREATE DATABASE IF NOT EXISTS RECON_ACME;" in sql
+    assert "CREATE USER IF NOT EXISTS RECON_ACME_AGENT" in sql and "{{RECON_ACME_AGENT_PUBLIC_KEY}}" in sql
     for name in ("RECON_AGENT", "RECON_LOADER", "RECON_AGENT_ROLE", "RECON_LOADER_ROLE"):
         assert not re.search(rf"\b{name}\b", sql), name
     assert not re.search(r"\bRECON\.", sql) and not re.search(r"DATABASE RECON\b(?!_)", sql)
-    agent_grants = [line for line in sql.splitlines() if line.startswith("GRANT") and "RECON_BRIGHTWELL_AGENT_ROLE" in line]
+    agent_grants = [line for line in sql.splitlines() if line.startswith("GRANT") and "RECON_ACME_AGENT_ROLE" in line]
     on_objects = [re.search(r" ON (.+?) TO ", line).group(1) for line in agent_grants if " ON " in line]
-    assert on_objects and all("RECON_BRIGHTWELL" in o or o == "WAREHOUSE RECON_WH" for o in on_objects)
+    assert on_objects and all("RECON_ACME" in o or o == "WAREHOUSE RECON_WH" for o in on_objects)
     assert not any(re.search(r"\b(INSERT|UPDATE|DELETE|CREATE|OWNERSHIP)\b", line.split(" ON ")[0])
                    for line in agent_grants)
 

@@ -6,9 +6,12 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/opt/recon/src HOME=/tmp
 RUN pip install --no-cache-dir \
-        "mcp==2.3.0" "snowflake-connector-python~=4.8" "duckdb>=1.4,<1.5" "pydantic~=2.14" "python-dotenv~=1.2"
+        "mcp==2.3.0" "snowflake-connector-python~=4.8" "duckdb>=1.4,<1.5" "pydantic~=2.14" "python-dotenv~=1.2" \
+        "pyyaml>=6" "databricks-sql-connector>=4.1,<4.5" "databricks-sdk>=0.68,<0.118"
 
 COPY src /opt/recon/src
+# Client configs (names, catalogs, ports: no secrets). A Databricks client's server reads its own from here.
+COPY tenants /opt/recon/tenants
 
 # Not root. The access log goes to a named volume owned by this user.
 RUN useradd --uid 10001 --no-create-home recon && mkdir -p /var/log/recon_mcp && chown recon /var/log/recon_mcp

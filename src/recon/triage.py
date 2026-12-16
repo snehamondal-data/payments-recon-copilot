@@ -88,14 +88,19 @@ def new_budget(settings: Settings) -> dict[str, float]:
 
 def ensure_triage_dates(store: CopilotStore) -> None:
     ts = "TIMESTAMP_TZ" if store.db.dialect == "snowflake" else "TIMESTAMPTZ"
-    store.db.execute(f"""CREATE TABLE IF NOT EXISTS {TRIAGE_DATES} (
+    ddl = f"""CREATE TABLE IF NOT EXISTS {TRIAGE_DATES} (
         as_of_date DATE NOT NULL,
         model VARCHAR NOT NULL,
         prompt_version VARCHAR NOT NULL,
         dag_run_id VARCHAR NOT NULL,
         summary VARCHAR NOT NULL,
         finished_at {ts} NOT NULL DEFAULT current_timestamp,
-        PRIMARY KEY (as_of_date, model, prompt_version))""")
+        PRIMARY KEY (as_of_date, model, prompt_version))"""
+    if store.db.dialect == "databricks":
+        from recon.loader.schema import databricks_ddl
+
+        ddl = databricks_ddl(ddl)
+    store.db.execute(ddl)
 
 
 def unfinished_dates(reader: WarehouseClient, store: CopilotStore, model: str) -> set[date]:
@@ -188,6 +193,11 @@ def summary_lines(results: list[dict[str, Any]]) -> list[str]:
 
 def open_reader_and_store(settings: Settings) -> tuple[WarehouseClient, CopilotStore]:
     """The loader's side: reads the snapshot, writes the copilot store. (The agent reads through MCP only.)"""
+    if settings.warehouse_engine == "databricks":
+        from recon.warehouse.databricks_client import DatabricksClient
+
+        return (DatabricksClient(settings.databricks, settings.databricks.loader),
+                CopilotStore.databricks(settings.databricks))
     if settings.warehouse_engine == "snowflake":
         from recon.warehouse.snowflake_client import SnowflakeClient
 

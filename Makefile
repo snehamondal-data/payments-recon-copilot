@@ -3,7 +3,7 @@ PY ?= .venv/bin/python
 -include .env
 export
 
-.PHONY: venv up down mcp-token mcp-up mcp-down mcp-logs tenants keys generate load replay recon recon-hard recon-snowflake parity parity-mcp test test-integration test-live test-snowflake eval-estimate eval-report airflow-up airflow-down airflow-test airflow-backfill airflow-report
+.PHONY: venv venv-databricks recon-databricks up down mcp-token mcp-up mcp-down mcp-logs tenants keys generate load replay recon recon-hard recon-snowflake parity parity-mcp test test-integration test-live test-snowflake eval-estimate eval-report airflow-up airflow-down airflow-test airflow-backfill airflow-report
 
 venv:
 	python3 -m venv .venv
@@ -19,6 +19,19 @@ down:
 
 MCP_SERVICE ?= mcp
 # The MCP server in its own container (Slice 10). Needs MCP_AUTH_TOKEN and SNOWFLAKE_* in .env.
+venv-databricks:  # dbt-databricks in its own venv: its pins clash with this repo's dbt-core and pydantic
+	python3 -m venv .venv-dbt-databricks
+	.venv-dbt-databricks/bin/pip install -q "dbt-databricks~=1.12.0"
+
+# A client on Databricks (Slice 12): run with TENANT_ID=brightwell WAREHOUSE_ENGINE=databricks in the env
+# (eval "$$(python -m recon.tenancy env brightwell)"). Each loads only the loader's secret file.
+# Landing (export, upload, load) is NOT a make target on purpose: make reads .env, whose SEED and DUCKDB_PATH
+# would override the client's. Run python -m recon.landing export|upload|load in a shell with the client's env.
+recon-databricks:
+	$(PY) -c "from datetime import date; from pathlib import Path; from recon.tenancy import load_secret_file; import os; \
+	load_secret_file(os.environ['TENANT_ID'], 'loader'); from recon.parity import dbt_build, dbt_summary; \
+	print(dbt_summary(dbt_build('databricks', date.fromisoformat('$(AS_OF)'), Path('data/databricks_dbt'))))"
+
 keys:        # a client's two key pairs (loader, agent): make keys TENANT=brightwell. Never overwrites.
 	@test -n "$(TENANT)" || { echo "usage: make keys TENANT=<id>"; exit 1; }
 	@d=$$($(PY) -c "from recon.tenancy import load_tenants; print(load_tenants()['$(TENANT)'].secrets_dir)"); \
@@ -92,9 +105,9 @@ eval-report:
 	$(PY) -m recon.evals report
 
 # Airflow (Slice 6, Astro CLI, project-scale). Needs `make up` first: the scheduler joins Kafka's network.
-airflow-up:  # every client's loader key must exist first, or Docker would create a folder in its place
-	@for f in secrets/recon_loader_rsa_key.p8 secrets/brightwell/recon_loader_rsa_key.p8; do \
-		test -f $$f || { echo "missing $$f (make keys TENANT=...)"; exit 1; }; done
+airflow-up:  # Tallyline's loader key must exist first, or Docker would create a folder in its place
+	@test -f secrets/recon_loader_rsa_key.p8 || { echo "missing secrets/recon_loader_rsa_key.p8"; exit 1; }
+	@test -f secrets/brightwell/databricks_loader.env || echo "note: no Brightwell loader secret yet; its DAGs will fail until it exists"
 	$(PY) -m recon.tenancy airflow-clients
 	cd airflow && astro dev start --no-browser
 

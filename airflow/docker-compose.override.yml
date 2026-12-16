@@ -13,10 +13,11 @@ services:
       - ../dbt:/opt/recon/dbt:ro
       - ../data/ref:/opt/recon/data/ref:ro
       - ../secrets/recon_loader_rsa_key.p8:/opt/recon/secrets/recon_loader_rsa_key.p8:ro
-      # One loader key per client (Slice 11), never an agent key. `make airflow-up` checks they exist first.
-      - ../secrets/brightwell/recon_loader_rsa_key.p8:/opt/recon/secrets/brightwell/recon_loader_rsa_key.p8:ro
     env_file:
       - ../.env
+      # Each Databricks client's loader secret, never its agent's (Slice 12). Optional: Tallyline runs without it.
+      - path: ../secrets/brightwell/databricks_loader.env
+        required: false
     environment:
       PYTHONPATH: /opt/recon/src
       WAREHOUSE_ENGINE: snowflake
