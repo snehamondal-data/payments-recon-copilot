@@ -1,4 +1,4 @@
-"""The six typed, read-only tools from spec section 4.
+"""The six typed, read-only tools from spec section 4, and the optional seventh, search_knowledge (Slice 13).
 
 The agent never writes SQL. Each tool validates its arguments with pydantic, runs one fixed
 parameterised SELECT on a read-only connection, and returns records that each carry a record_id.
@@ -75,6 +75,11 @@ class FxArgs(_Args):
     currency: Literal["USD", "EUR", "GBP"]
 
 
+class SearchKnowledgeArgs(_Args):
+    query: Annotated[str, Field(min_length=3, max_length=300, description="What you want to know, in plain words.")]
+    k: Annotated[int, Field(ge=1, le=8, description="How many chunks to return.")] = 4
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -97,9 +102,20 @@ TOOL_SPECS = (
 )
 
 
-def tool_definitions() -> list[dict[str, Any]]:
+# The seventh tool (Slice 13), offered only when COPILOT_KNOWLEDGE is on. It reads the knowledge index (runbook,
+# discovery notes, past case notes), never the warehouse, and returns text with source IDs, never numbers for
+# the exception at hand: those still come only from the six typed SQL tools above.
+SEARCH_KNOWLEDGE = ToolSpec(
+    "search_knowledge", "Search the ops runbook, the discovery notes and past resolved case notes (synthetic) for "
+    "how a pattern was diagnosed and resolved before. Returns text chunks, each with a source ID (record_id) and a "
+    "similarity score. It knows nothing about this exception: take every amount, date and record ID from the "
+    "other tools.", SearchKnowledgeArgs)
+
+
+def tool_definitions(knowledge: bool = False) -> list[dict[str, Any]]:
+    specs = (*TOOL_SPECS, SEARCH_KNOWLEDGE) if knowledge else TOOL_SPECS
     return [{"name": s.name, "description": s.description, "input_schema": s.args.model_json_schema()}
-            for s in TOOL_SPECS]
+            for s in specs]
 
 
 # --- the warehouse -------------------------------------------------------------

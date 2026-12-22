@@ -13,6 +13,8 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 LOW_CONFIDENCE_THRESHOLD = 0.6
+# Knowledge sources (Slice 13): recon.knowledge.corpus.SOURCE_ID_PATTERN, repeated so the contract imports nothing.
+SOURCE_ID_PATTERN = r"^(runbook|discovery|case):[A-Za-z0-9-]+(#\d+)?$"
 RECORD_ID_PATTERN = r"^(evt|jrn|bln)_[0-9a-f]{16}$|^(charge:ch|bank_line:bln)_[0-9a-f]{16}$|^fx:\d{4}-\d{2}-\d{2}:(USD|EUR|GBP)$"
 
 
@@ -81,11 +83,18 @@ class Diagnosis(BaseModel):
                     "proposed_action must be escalate_to_human: one action can't fix two problems.")
     rationale: Annotated[str, Field(min_length=1, max_length=600)] = Field(
         description="Two or three sentences a reviewer can check against the evidence.")
+    sources: Annotated[list[Annotated[str, Field(pattern=SOURCE_ID_PATTERN)]], Field(max_length=6)] = Field(
+        default_factory=list,
+        description="Source IDs (record_id) from search_knowledge that informed this diagnosis, if you used it. "
+                    "Knowledge only, never evidence: evidence must still be records from the data tools.")
 
 
 def contract_violations(d: Diagnosis, returned_record_ids: set[str]) -> list[str]:
     """Checks beyond the schema. Any violation makes the submission invalid."""
     problems = []
+    unseen_sources = [sid for sid in d.sources if sid not in returned_record_ids]
+    if unseen_sources:
+        problems.append(f"sources cites IDs search_knowledge did not return in this investigation: {unseen_sources}")
     unseen = [rid for rid in d.evidence if rid not in returned_record_ids]
     if unseen:
         problems.append(f"evidence cites record_ids no tool returned in this investigation: {unseen}")

@@ -169,7 +169,9 @@ class Copilot:
     def _loop(self, run: RunResult, row: dict[str, Any], session: ToolSession) -> None:
         cfg = self.config
         deadline = self.clock() + cfg.timeout_s
-        system = system_prompt(as_of=self.backend.as_of(), max_tool_calls=cfg.max_tool_calls, company=cfg.company)
+        knowledge = any(t["name"] == "search_knowledge" for t in self.tools)
+        system = system_prompt(as_of=self.backend.as_of(), max_tool_calls=cfg.max_tool_calls, company=cfg.company,
+                               knowledge=knowledge)
         messages: list[dict[str, Any]] = [{"role": "user", "content": first_message(run.exception_id)}]
         tool_calls_used = invalid = over_budget_turns = 0
 

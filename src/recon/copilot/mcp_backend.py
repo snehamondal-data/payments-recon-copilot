@@ -49,7 +49,13 @@ def server_env(settings: Settings) -> dict[str, str]:
            "COPILOT_DB_PATH": str(settings.copilot_db_path.resolve()),
            "COPILOT_HIDE_REASON_CODE": "true" if settings.copilot_hide_reason_code else "false",
            "MCP_ACCESS_LOG": str(settings.mcp_access_log.resolve()),
-           "COPILOT_AS_OF": settings.copilot_as_of.isoformat() if settings.copilot_as_of else ""}
+           "COPILOT_AS_OF": settings.copilot_as_of.isoformat() if settings.copilot_as_of else "",
+           "COPILOT_KNOWLEDGE": "true" if settings.copilot_knowledge else "false",
+           "KNOWLEDGE_DB_PATH": str(settings.knowledge_db_path.resolve())}
+    if os.environ.get("KNOWLEDGE_MODEL_CACHE") or settings.copilot_knowledge:
+        from recon.knowledge.index import MODEL_CACHE
+
+        env["KNOWLEDGE_MODEL_CACHE"] = str(MODEL_CACHE.resolve())
     if (sf := settings.snowflake) is not None:
         env |= {"SNOWFLAKE_ACCOUNT": sf.account, "SNOWFLAKE_WAREHOUSE": sf.warehouse,
                 "SNOWFLAKE_DATABASE": sf.database,
