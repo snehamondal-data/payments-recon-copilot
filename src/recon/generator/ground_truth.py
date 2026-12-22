@@ -56,10 +56,11 @@ def write_ground_truth(path: Path, scenario: Scenario) -> None:
                     expected_status VARCHAR NOT NULL,     -- matched | exception
                     expected_reason_code VARCHAR,         -- NULL: must not be an exception
                     should_escalate BOOLEAN NOT NULL,
-                    rationale VARCHAR NOT NULL
+                    rationale VARCHAR NOT NULL,
+                    expected_problems VARCHAR[] NOT NULL  -- holdout two-problem cases: what must be named
                 )""")
-            con.executemany("INSERT INTO hard_expectations VALUES (?, ?, ?, ?, ?)",
-                            [(e.case_id, e.expected_status, e.expected_reason_code, e.should_escalate, e.rationale)
-                             for e in scenario.hard_expectations])
+            con.executemany("INSERT INTO hard_expectations VALUES (?, ?, ?, ?, ?, ?)",
+                            [(e.case_id, e.expected_status, e.expected_reason_code, e.should_escalate, e.rationale,
+                              list(e.expected_problems)) for e in scenario.hard_expectations])
     finally:
         con.close()

@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--rescore", action="store_true",
                     help="score the saved answers again with the current scorer (no model calls)")
     h = sub.add_parser("hard", help="the two harder cases (--scenario hard): SQL classification and the copilot")
-    h.add_argument("--scenario", choices=["hard", "multi"], default="hard")
+    h.add_argument("--scenario", choices=["hard", "multi", "holdout"], default="hard")
     h.add_argument("--sql-only", action="store_true", help="reconciliation's classification only; no model call")
     h.add_argument("--model", choices=MODELS)
     h.add_argument("--mode", choices=MODES)
