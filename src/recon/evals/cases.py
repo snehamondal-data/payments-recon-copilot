@@ -25,6 +25,10 @@ class EvalCase:
     exception_id: str | None  # None if reconciliation never queued it (a Slice 2 miss)
     required_record_ids: tuple[str, ...]
     description: str
+    # Added with the repeated-run suite: which eval set the case is from (standard, two_problem, holdout_v2),
+    # and, for the held-out v2 two-problem cases only, the problems a correct diagnosis names.
+    case_set: str = "standard"
+    expected_problems: tuple[str, ...] = ()
 
 
 def load_cases(ground_truth_path: Path, warehouse: ReadOnlyWarehouse) -> tuple[list[EvalCase], list[dict]]:

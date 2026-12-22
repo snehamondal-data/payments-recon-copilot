@@ -86,6 +86,10 @@ class Settings:
     copilot_mcp_timeout_s: float = 30.0  # per MCP call, and for the server to start
     # Pin the exception queue to one as-of date's snapshot (scheduled triage); None reads the live marts.
     copilot_as_of: date | None = None
+    # Retrieval (Slice 13): offer the search_knowledge tool over the runbook, discovery doc and past case notes.
+    # Off by default; switched on only if the A/B supports it (RESULTS_RAG.md).
+    copilot_knowledge: bool = False
+    knowledge_db_path: Path = Path("data/knowledge.duckdb")
     # The client this process works for (Slice 11): tenants/<TENANT_ID>.yml. Tallyline is the first one.
     tenant_id: str = "tallyline"
     tenant_name: str = "Tallyline"
@@ -148,6 +152,8 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         mcp_access_log=Path(env.get("MCP_ACCESS_LOG", "data/mcp_access.jsonl")),
         copilot_mcp_timeout_s=float(env.get("COPILOT_MCP_TIMEOUT_S", "30")),
         copilot_as_of=date.fromisoformat(env["COPILOT_AS_OF"]) if env.get("COPILOT_AS_OF") else None,
+        copilot_knowledge=_flag(env.get("COPILOT_KNOWLEDGE", "false")),
+        knowledge_db_path=Path(env.get("KNOWLEDGE_DB_PATH", "data/knowledge.duckdb")),
         tenant_id=env.get("TENANT_ID", "tallyline"),
         tenant_name=env.get("TENANT_NAME", "Tallyline"),
         mcp_url=env.get("MCP_URL", ""),
