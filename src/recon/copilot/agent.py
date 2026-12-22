@@ -105,6 +105,10 @@ class RunResult:
     content_hash: str | None = None
     proposed_by: str = "manual"   # manual (a person ran it) | scheduled_triage
     dag_run_id: str | None = None
+    # Which per-exception limits this run ran into (logging only; the limits themselves are unchanged):
+    # tool_budget (a tool call past max_tool_calls was refused), timeout, max_tokens, turn_limit, and
+    # mcp_call_timeout (one MCP call past COPILOT_MCP_TIMEOUT_S).
+    caps_hit: list[str] = field(default_factory=list)
 
     @property
     def latency_s(self) -> float:
@@ -155,7 +159,8 @@ class Copilot:
                 raise unavailable
             self._loop(run, row, session)
         except BackendUnavailable as err:  # infrastructure: a retry by the model won't fix it, so escalate
-            self._fallback(run, row, f"tool backend unavailable: {err}")
+            cap = "mcp_call_timeout" if "no answer from the MCP server within" in str(err) else None
+            self._fallback(run, row, f"tool backend unavailable: {err}", cap=cap)
         except Exception as err:  # noqa: BLE001 - nothing the model or a tool does may crash a run
             self._fallback(run, row, f"unexpected error: {type(err).__name__}: {err}")
         run.finished_at = datetime.now(timezone.utc)
@@ -171,7 +176,7 @@ class Copilot:
         for _ in range(cfg.max_tool_calls + EXTRA_TURNS):
             remaining = deadline - self.clock()
             if remaining <= 0:
-                return self._fallback(run, row, f"timeout after {cfg.timeout_s}s")
+                return self._fallback(run, row, f"timeout after {cfg.timeout_s}s", cap="timeout")
             try:
                 response = self.client.create(system=system, messages=messages, tools=self.tools,
                                               max_tokens=cfg.max_tokens, timeout=remaining)
@@ -179,11 +184,11 @@ class Copilot:
                 return self._fallback(run, row, f"model call failed: {type(err).__name__}: {err}")
             self._record_output(run, response)
             if self.clock() > deadline:
-                return self._fallback(run, row, f"timeout after {cfg.timeout_s}s")
+                return self._fallback(run, row, f"timeout after {cfg.timeout_s}s", cap="timeout")
             if response.stop_reason == "refusal":
                 return self._fallback(run, row, "the model declined the request (refusal)")
             if response.stop_reason == "max_tokens":
-                return self._fallback(run, row, "the response hit max_tokens")
+                return self._fallback(run, row, "the response hit max_tokens", cap="max_tokens")
 
             # Append the whole content (thinking blocks included) unchanged, as the API requires.
             messages.append({"role": "assistant", "content": response.content})
@@ -215,6 +220,7 @@ class Copilot:
                         results.append(_result(block.id, "Diagnosis received."))
                 elif tool_calls_used >= cfg.max_tool_calls:
                     over_budget = True
+                    _note_cap(run, "tool_budget")
                     results.append(_result(block.id, f"Tool budget of {cfg.max_tool_calls} calls is spent. "
                                            f"Call {SUBMIT} now with the evidence you have.", error=True))
                 else:
@@ -233,7 +239,7 @@ class Copilot:
                 if over_budget_turns > 1:
                     return self._fallback(run, row, f"kept calling tools after the budget of {cfg.max_tool_calls}")
             messages.append({"role": "user", "content": results})
-        return self._fallback(run, row, "turn limit reached without a diagnosis")
+        return self._fallback(run, row, "turn limit reached without a diagnosis", cap="turn_limit")
 
     def _record_output(self, run: RunResult, response: Any) -> None:
         run.model_outputs.append(response.to_dict() if hasattr(response, "to_dict") else {"repr": repr(response)})
@@ -261,12 +267,14 @@ class Copilot:
             d = d.model_copy(update=escalate)
         run.diagnosis = d
 
-    def _fallback(self, run: RunResult, row: dict[str, Any], reason: str) -> None:
+    def _fallback(self, run: RunResult, row: dict[str, Any], reason: str, *, cap: str | None = None) -> None:
         """Deterministic: the reconciliation reason code, escalated, with zero confidence. If this process
         doesn't know the reason code (blind mode over MCP, or the backend was down before the row arrived),
         the root cause is ambiguous: it is escalated either way."""
         run.is_fallback = True
         run.fallback_reason = reason
+        if cap is not None:
+            _note_cap(run, cap)
         run.diagnosis = Diagnosis(
             root_cause=RootCause(row.get("reason_code") or RootCause.AMBIGUOUS),
             evidence=[run.exception_id],
@@ -275,6 +283,11 @@ class Copilot:
             needs_human_escalation=True,
             rationale=f"Deterministic fallback ({reason}). A human must investigate.",
         )
+
+
+def _note_cap(run: RunResult, cap: str) -> None:
+    if cap not in run.caps_hit:
+        run.caps_hit.append(cap)
 
 
 def _result(tool_use_id: str, content: str, *, error: bool = False) -> dict[str, Any]:

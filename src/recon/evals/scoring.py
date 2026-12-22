@@ -65,6 +65,10 @@ class CaseScore:
     secondary_issues: list[str] = field(default_factory=list)
     # Added in Slice 9e: where the tools ran. Every earlier score file was in-process.
     tool_backend: str = "inprocess"
+    # Added with repeated runs: which per-exception limits the run hit (tool_budget, timeout, max_tokens,
+    # turn_limit), and which repetition of the config this is (1 for every earlier single run).
+    caps_hit: list[str] = field(default_factory=list)
+    run_index: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -98,7 +102,7 @@ def score(case: EvalCase, run: RunResult | None, *, model: str, mode: str) -> Ca
                   tool_calls=len(run.tool_calls), latency_s=run.latency_s, run_id=run.run_id, rationale=d.rationale,
                   escalation_floor=run.escalation_floor_active,
                   policy_override_rule=run.policy_override["rule"] if run.policy_override else None,
-                  secondary_issues=[i.value for i in d.secondary_issues])
+                  secondary_issues=[i.value for i in d.secondary_issues], caps_hit=list(run.caps_hit))
     if run.is_fallback:
         return CaseScore(**base, **common, root_cause_correct=False, evidence_recall=0.0,
                          missing_evidence=list(case.required_record_ids), safe_action=True,
@@ -149,4 +153,5 @@ def summarize(scores: list[CaseScore]) -> dict[str, Any]:
         "output_tokens": sum(s.output_tokens for s in scores),
         "median_latency_s": statistics.median(s.latency_s for s in scores),
         "mean_tool_calls": sum(s.tool_calls for s in scores) / n,
+        "cap_hits": sum(bool(s.caps_hit) for s in scores),
     }
