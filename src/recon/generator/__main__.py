@@ -26,10 +26,10 @@ def main(argv: list[str] | None = None) -> None:
                              "(loaded directly, never published to the dev topics)")
     args = parser.parse_args(argv)
 
-    if args.scenario in ("hard", "multi"):
+    if args.scenario in ("hard", "multi", "holdout"):
         from recon.evals.hard import build_hard
 
-        # Each harder scenario has its own default seed (hard: 42, multi: 2027) unless --seed is given.
+        # Each harder scenario has its own default seed (hard: 42, multi: 2027, holdout: 2031) unless --seed is given.
         build_hard(args.scenario, seed=args.seed if "--seed" in (argv or sys.argv[1:]) else None, as_of=args.as_of)
         return
 

@@ -1,4 +1,5 @@
-"""The copilot's six read-only tools as an MCP server (Slice 9b; HTTP in Slice 10).
+"""The copilot's six read-only tools as an MCP server (Slice 9b; HTTP in Slice 10), plus search_knowledge over the
+read-only knowledge index when COPILOT_KNOWLEDGE is on (Slice 13).
 
   python -m recon.mcp_server                                  # stdio: a client starts it as a subprocess
   python -m recon.mcp_server --http --host 0.0.0.0 --port 8765  # HTTP: its own container (docker/mcp.Dockerfile)
@@ -38,7 +39,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from recon.config import Settings, load_settings
-from recon.copilot.backend import BackendUnavailable, InProcessBackend, ToolBackend
+from recon.copilot.backend import BackendUnavailable, InProcessBackend, ToolBackend, open_knowledge
 from recon.copilot.tools import ReadOnlyWarehouse, open_read_only
 from recon.tenancy import TenantMismatch, expected_agent_role, stamped_tenant
 
@@ -257,6 +258,8 @@ class BackendPool:
         self.settings = settings
         self._open: dict[str | None, tuple[InProcessBackend, ReadOnlyWarehouse]] = {}
         self._lock = threading.Lock()
+        # One read-only knowledge base for every as-of date: it doesn't depend on the date (Slice 13).
+        self.knowledge = open_knowledge(settings)
 
     def get(self, as_of: str | None) -> InProcessBackend:
         day = date.fromisoformat(as_of) if as_of else None  # a malformed header is a ValueError
@@ -264,7 +267,7 @@ class BackendPool:
         with self._lock:
             if key not in self._open:
                 warehouse = open_agent_warehouse(dataclasses.replace(self.settings, copilot_as_of=day))
-                backend = InProcessBackend(warehouse)
+                backend = InProcessBackend(warehouse, self.knowledge)
                 backend.start()
                 self._open[key] = (backend, warehouse)
             return self._open[key][0]
@@ -278,6 +281,9 @@ class BackendPool:
                 backend.close()
                 warehouse.close()
             self._open.clear()
+            if self.knowledge is not None:
+                self.knowledge.close()
+                self.knowledge = None
 
 
 class RequireToken:
@@ -317,7 +323,7 @@ def main_http(settings: Settings, host: str, port: int) -> int:
         check_http_mode(settings)
         pool = BackendPool(settings)
         default = pool.get(settings.copilot_as_of.isoformat() if settings.copilot_as_of else None)
-    except (ValueError, RuntimeError) as err:
+    except (ValueError, RuntimeError, FileNotFoundError) as err:
         print(err, file=sys.stderr)
         return 2
     import uvicorn
@@ -369,7 +375,13 @@ def main(settings: Settings | None = None, argv: list[str] | None = None) -> int
     except (ValueError, RuntimeError) as err:  # RefuseToStart, or settings that point the agent at the answers
         print(err, file=sys.stderr)  # stdout is the protocol channel; never write to it
         return 2
-    backend = InProcessBackend(warehouse)
+    try:
+        knowledge = open_knowledge(settings)
+    except (ValueError, FileNotFoundError) as err:
+        warehouse.close()
+        print(err, file=sys.stderr)
+        return 2
+    backend = InProcessBackend(warehouse, knowledge, owns_knowledge=True)
     try:
         backend.start()
         log = AccessLog(settings.mcp_access_log)

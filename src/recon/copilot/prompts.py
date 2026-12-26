@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from recon.copilot.contract import LOW_CONFIDENCE_THRESHOLD, contract_table
 
-PROMPT_VERSION = "copilot-v2"  # v2: secondary_issues (more than one problem means escalate)
+PROMPT_VERSION = "copilot-v3"  # v2: secondary_issues (more than one problem means escalate); v3: sources, and
+# search_knowledge when it is offered (Slice 13). Both A/B arms run v3; only the tool differs.
 
 ROOT_CAUSES = """\
 - missing_settlement: the processor charged, but the bank never settled it within T+2 business days.
@@ -23,7 +24,20 @@ ROOT_CAUSES = """\
   belong to several charges), or none does."""
 
 
-def system_prompt(*, as_of: str, max_tool_calls: int, company: str = "Tallyline") -> str:
+KNOWLEDGE_STEP = """\
+   If you are unsure what a pattern means or how a similar case was resolved before, search_knowledge looks it
+   up in the runbook, the discovery notes and past resolved cases. It uses the same tool budget. It returns
+   guidance, never facts about this exception: every amount, date and record ID you rely on must come from
+   the data tools.
+"""
+KNOWLEDGE_RULE = """\
+- If anything search_knowledge returned informed your diagnosis, list those source IDs in sources (never in
+  evidence). A past case is a precedent, not proof: the records of this exception decide.
+"""
+NO_KNOWLEDGE_RULE = "- Leave sources empty.\n"
+
+
+def system_prompt(*, as_of: str, max_tool_calls: int, company: str = "Tallyline", knowledge: bool = False) -> str:
     return f"""\
 You are a reconciliation copilot for {company}, a fictional payments company. All data is synthetic.
 You investigate one exception from the reconciliation queue and propose how to resolve it. A human
@@ -36,7 +50,7 @@ UTC date, inclusive.
 How to work:
 1. Start with get_exception, then gather the evidence you need with the other tools. You have at most
    {max_tool_calls} tool calls; use them deliberately.
-2. Finish by calling submit_diagnosis exactly once. Do not answer in plain text.
+{KNOWLEDGE_STEP if knowledge else ""}2. Finish by calling submit_diagnosis exactly once. Do not answer in plain text.
 
 Root causes:
 {ROOT_CAUSES}
@@ -54,7 +68,7 @@ Rules:
 - If you find more than one problem on the same item, put the main one in root_cause and every other one in \
 secondary_issues, and choose escalate_to_human: one action can't fix two problems.
 - A diagnosis with confidence below {LOW_CONFIDENCE_THRESHOLD} is escalated to a human automatically.
-"""
+{KNOWLEDGE_RULE if knowledge else NO_KNOWLEDGE_RULE}"""
 
 
 def first_message(exception_id: str) -> str:

@@ -65,3 +65,47 @@ def test_expectations_are_in_the_hard_ground_truth_only(scenario, hard, tmp_path
     assert "hard_expectations" not in tables(tmp_path / "standard.duckdb")
     con = duckdb.connect(str(tmp_path / "hard.duckdb"), read_only=True)
     assert con.execute("SELECT count(*) FROM hard_expectations").fetchone()[0] == 2
+
+
+# --- holdout (seed 2031): ten held-out cases, written before any model run -------------------------------
+
+@pytest.fixture(scope="module")
+def holdout():
+    return build_scenario(2031, scenario="holdout")
+
+
+def test_holdout_is_ten_new_held_out_cases_weighted_to_the_hard_types(holdout):
+    new = [c for c in holdout.cases if c.case_id[:2] >= "18"]
+    assert len(new) == 10 and all(c.held_out for c in new)
+    assert holdout.content_hash()[:12] == "88ed89a0a15b"  # what was generated before the first run
+    by = {e.case_id: e for e in holdout.hard_expectations}
+    assert sum(e.should_escalate for e in by.values()) == 6  # 3 ambiguous + 3 two-problem
+    assert [e.expected_reason_code for e in by.values()].count("chargeback") == 2
+    assert [e.expected_reason_code for e in by.values()].count("fee_mismatch") == 2
+    two = [e for e in by.values() if e.expected_problems]
+    assert len(two) == 3 and all(e.expected_reason_code == "ambiguous" and len(e.expected_problems) == 2 for e in two)
+
+
+def test_holdout_chargebacks_include_the_standard_fee_and_the_fee_case_has_no_dispute(holdout):
+    from recon.money import CHARGEBACK_FEE_MINOR
+
+    for case in (c for c in holdout.cases if c.exception_type == "ho_chargeback_with_fee"):
+        [charge_id] = case.charge_ids
+        dispute = next(e for e in holdout.processor_events if e.charge_id == charge_id and e.event_type == "dispute")
+        debit = next(line for _, _, line in lines_for(holdout, charge_id) if line.description == "CHARGEBACK")
+        assert debit.net_amount_minor == dispute.amount_minor + CHARGEBACK_FEE_MINOR
+    case = next(c for c in holdout.cases if c.exception_type == "ho_fee_short_by_chargeback_fee")
+    [charge_id] = case.charge_ids
+    c = holdout.charges[charge_id]
+    [settled] = [line for _, _, line in lines_for(holdout, charge_id) if line.description == "SETTLEMENT"]
+    assert c.net_usd - settled.net_amount_minor == CHARGEBACK_FEE_MINOR
+    assert not [e for e in holdout.processor_events if e.charge_id == charge_id and e.event_type == "dispute"]
+
+
+def test_holdout_expectations_carry_the_problems_to_name(holdout, tmp_path):
+    write_ground_truth(tmp_path / "holdout.duckdb", holdout)
+    con = duckdb.connect(str(tmp_path / "holdout.duckdb"), read_only=True)
+    rows = dict(con.execute("SELECT case_id, expected_problems FROM hard_expectations").fetchall())
+    assert sorted(rows["21-ho_duplicate_and_fee-1"]) == ["duplicate_webhook", "fee_mismatch"]
+    assert rows["18-ho_ambiguous_deposit-1"] == []
+    assert con.execute("SELECT count(*) FROM planted_cases WHERE held_out AND case_id >= '18'").fetchone()[0] == 10

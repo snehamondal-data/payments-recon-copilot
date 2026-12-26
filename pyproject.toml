@@ -25,6 +25,9 @@ dependencies = [
     "python-dotenv~=1.2",
     # Client configs in tenants/*.yml (Slice 11); already installed with dbt, now declared.
     "pyyaml>=6",
+    # Retrieval (Slice 13): local embeddings (all-MiniLM-L6-v2 on ONNX, no torch, no API). The model downloads once
+    # into data/models (KNOWLEDGE_MODEL_CACHE).
+    "fastembed~=0.10.0",
 ]
 
 [project.optional-dependencies]

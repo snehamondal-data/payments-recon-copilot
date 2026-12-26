@@ -1,8 +1,9 @@
-"""python -m recon.evals {estimate,run,review-demo,metrics,report,semantic,hard}"""
+"""python -m recon.evals {estimate,run,review-demo,metrics,report,semantic,hard,suite,suite-report}"""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -67,11 +68,21 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--rescore", action="store_true",
                     help="score the saved answers again with the current scorer (no model calls)")
     h = sub.add_parser("hard", help="the two harder cases (--scenario hard): SQL classification and the copilot")
-    h.add_argument("--scenario", choices=["hard", "multi"], default="hard")
+    h.add_argument("--scenario", choices=["hard", "multi", "holdout"], default="hard")
     h.add_argument("--sql-only", action="store_true", help="reconciliation's classification only; no model call")
     h.add_argument("--model", choices=MODELS)
     h.add_argument("--mode", choices=MODES)
     se.add_argument("--prompt-version", help="which saved run to rescore (default: the current ask prompt)")
+    su = sub.add_parser("suite", help="all 45 cases (standard, two-problem, held-out v2), --runs N times")
+    su.add_argument("--model", required=True, choices=MODELS)
+    su.add_argument("--mode", choices=MODES, default="standard")
+    su.add_argument("--runs", type=int, default=5)
+    su.add_argument("--knowledge", choices=["on", "off"], required=True, help="offer search_knowledge or not")
+    su.add_argument("--budget", type=float, required=True,
+                    help="stop when the estimated spend of this suite's own results folder reaches this")
+    su.add_argument("--estimate", action="store_true", help="print the estimated cost and exit (no API calls)")
+    su.add_argument("--limit", type=int, help="at most this many cases per case set (smoke runs)")
+    sub.add_parser("suite-report", help="mean and range over repeated runs, and the limits hit")
     args = parser.parse_args(argv)
     if settings.warehouse_engine != "duckdb":
         # Evals spend API budget per run; they are measured once, on DuckDB. Snowflake parity is checked
@@ -90,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
         results = run_hard(args.model, args.mode, args.scenario, backend=settings.copilot_tool_backend)
         print(json.dumps(results, indent=2, default=str))
         return 0
+
+    if args.command in ("suite", "suite-report"):
+        return suite_command(args, settings)
 
     warehouse = ReadOnlyWarehouse(settings.duckdb_path, forbidden_paths=settings.agent_forbidden_paths())
     try:
@@ -151,6 +165,40 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001 - already closed before a run
             pass
     return 0
+
+
+def suite_command(args, settings) -> int:
+    from recon.copilot.prompts import PROMPT_VERSION
+    from recon.evals import repeated, suite
+
+    if args.command == "suite-report":
+        print(repeated.report(suite.RESULTS_DIR))
+        return 0
+    knowledge = args.knowledge == "on"
+    sources = suite.case_sources(settings)
+    n = sum(len(s.cases) for s in sources)
+    prior = summarize(load_scores(RESULTS_DIR / f"{label(args.model, args.mode, 'copilot-v2')}.jsonl"))
+    per_case = prior.get("cost_per_case_usd") or estimate(1)[label(args.model, args.mode)]
+    name = suite.suite_label(args.model, args.mode, PROMPT_VERSION, knowledge, settings.copilot_tool_backend)
+    measured = [s.cost_usd for runs in repeated.load_suite(suite.RESULTS_DIR).get(name, {}).values() for s in runs]
+    done = len(measured)
+    est = repeated.estimate(n, args.runs, per_case, knowledge, (sum(measured) / done) if done else None)
+    remaining = est * max(0, n * args.runs - done) / (n * args.runs)
+    spent = suite.spent_usd(suite.RESULTS_DIR)
+    print(f"{name}: {n} cases x {args.runs} runs, est. ${est:.2f} for the arm "
+          f"(${est / (n * args.runs):.4f}/case, {'measured' if done else 'prior from copilot-v2 standard'}"
+          f"{'' if done or not knowledge else f' x {repeated.KNOWLEDGE_COST_FACTOR} assumed for retrieval'}); "
+          f"{done} case runs done, est. ${remaining:.2f} to go")
+    print(f"spent so far in {suite.RESULTS_DIR}: ${spent:.2f} of the ${args.budget:.2f} budget")
+    for src in sources:
+        print(f"  {src.case_set:<12} {src.warehouse}: {len(src.cases)} cases")
+    if args.estimate:
+        return 0
+    out = suite.run_suite(dataclasses.replace(settings, copilot_knowledge=knowledge), model=args.model,
+                          runs=args.runs, knowledge=knowledge, budget_usd=args.budget, mode=args.mode,
+                          sources=sources, limit=args.limit)
+    print(repeated.report(suite.RESULTS_DIR))
+    return 0 if out else 1
 
 
 if __name__ == "__main__":

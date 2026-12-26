@@ -166,6 +166,7 @@ class CopilotStore:
                 "content_hash": run.content_hash,
                 "proposed_by": run.proposed_by,
                 "dag_run_id": run.dag_run_id,
+                "caps_hit": run.caps_hit,
             }, at=run.finished_at, **meta)
 
     def approve(self, exception_id: str, *, reviewer: str, reason: str, amount_minor: int | None) -> str:

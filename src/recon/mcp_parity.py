@@ -65,6 +65,17 @@ def diagnose_all(settings: Settings, backend: str, workdir: Path) -> tuple[list[
     return out, audit_events(run.copilot_db_path)
 
 
+def knowledge_outputs(backend) -> dict[str, str]:
+    """search_knowledge on every labelled retrieval query: the JSON the model would see."""
+    from recon.knowledge.retrieval_eval import QUERIES
+
+    out = {}
+    for q in QUERIES:
+        result = backend.call_tool("search_knowledge", {"query": q.query, "k": 4})
+        out[f"search_knowledge:{q.query}"] = result.error or result.to_json()
+    return out
+
+
 def compare(settings: Settings, workdir: Path, log=print) -> dict[str, Any]:
     from recon.copilot.mcp_backend import McpBackend
     from recon.parity import tool_outputs
@@ -76,6 +87,15 @@ def compare(settings: Settings, workdir: Path, log=print) -> dict[str, Any]:
         exceptions = len(wh.queue())
         mcp.start()
         inprocess, over_mcp = tool_outputs(wh), tool_outputs(wh, tools=mcp)
+        if settings.copilot_knowledge:  # search_knowledge (Slice 13): the labelled retrieval queries, both ways
+            from recon.copilot.backend import InProcessBackend, open_knowledge
+
+            local = InProcessBackend(wh, open_knowledge(settings), owns_knowledge=True)
+            try:
+                inprocess |= knowledge_outputs(local)
+            finally:
+                local.close()
+            over_mcp |= knowledge_outputs(mcp)
     finally:
         mcp.close()
         wh.close()

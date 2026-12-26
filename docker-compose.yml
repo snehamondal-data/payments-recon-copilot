@@ -84,6 +84,7 @@ services:
       # Never mounted here. The server checks on every start that this path does not exist.
       SNOWFLAKE_LOADER_KEY_PATH: /run/keys/recon_loader_rsa_key.p8
       COPILOT_HIDE_REASON_CODE: ${COPILOT_HIDE_REASON_CODE:-false}
+      COPILOT_KNOWLEDGE: ${COPILOT_KNOWLEDGE:-false}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       MCP_ACCESS_LOG: /var/log/recon_mcp/mcp_access.jsonl
     volumes:

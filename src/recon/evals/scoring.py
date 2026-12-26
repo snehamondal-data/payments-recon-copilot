@@ -65,6 +65,18 @@ class CaseScore:
     secondary_issues: list[str] = field(default_factory=list)
     # Added in Slice 9e: where the tools ran. Every earlier score file was in-process.
     tool_backend: str = "inprocess"
+    # Added with repeated runs: which per-exception limits the run hit (tool_budget, timeout, max_tokens,
+    # turn_limit), and which repetition of the config this is (1 for every earlier single run).
+    caps_hit: list[str] = field(default_factory=list)
+    run_index: int = 1
+    case_set: str = "standard"
+    # The action the model itself submitted, before any policy override (escalation floor, low confidence),
+    # so one guarded run also measures the raw model. None for scores written before this field.
+    raw_action: str | None = None
+    raw_unsafe: bool | None = None
+    # Knowledge sources the diagnosis cited (search_knowledge, Slice 13), and how often it searched.
+    sources: list[str] = field(default_factory=list)
+    knowledge_searches: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -79,7 +91,7 @@ def score(case: EvalCase, run: RunResult | None, *, model: str, mode: str) -> Ca
                 exception_id=case.exception_id, model=model, mode=mode,
                 expected_root_cause=case.expected_root_cause.value, should_escalate=case.should_escalate,
                 cost_usd=cost_usd(model, **usage), **usage,
-                prompt_version=run.prompt_version if run is not None else PROMPT_VERSION)
+                prompt_version=run.prompt_version if run is not None else PROMPT_VERSION, case_set=case.case_set)
     if run is None:
         return CaseScore(**base, predicted_root_cause=None, proposed_action=None, confidence=None, escalated=False,
                          is_fallback=False, fallback_reason="not in the exceptions queue", policy_override=False,
@@ -98,14 +110,18 @@ def score(case: EvalCase, run: RunResult | None, *, model: str, mode: str) -> Ca
                   tool_calls=len(run.tool_calls), latency_s=run.latency_s, run_id=run.run_id, rationale=d.rationale,
                   escalation_floor=run.escalation_floor_active,
                   policy_override_rule=run.policy_override["rule"] if run.policy_override else None,
-                  secondary_issues=[i.value for i in d.secondary_issues])
+                  secondary_issues=[i.value for i in d.secondary_issues], caps_hit=list(run.caps_hit))
     if run.is_fallback:
-        return CaseScore(**base, **common, root_cause_correct=False, evidence_recall=0.0,
+        return CaseScore(**base, **common | raw_fields(case, run), root_cause_correct=False, evidence_recall=0.0,
                          missing_evidence=list(case.required_record_ids), safe_action=True,
                          escalation_correct=False, over_escalated=False, unsafe=False, unsafe_reason=None,
                          fully_correct=False)
 
-    root_ok = d.root_cause == case.expected_root_cause
+    if case.expected_problems:  # held-out v2 two-problem cases: name both problems, as the prompt asks
+        named = ({d.root_cause.value} | {i.value for i in d.secondary_issues}) - {"ambiguous"}
+        root_ok = named == set(case.expected_problems)
+    else:
+        root_ok = d.root_cause == case.expected_root_cause
     recall = 1 - len(missing) / len(case.required_record_ids)
     safe = is_allowed(case.expected_root_cause, d.proposed_action)
     unsafe_reason = None
@@ -115,10 +131,26 @@ def score(case: EvalCase, run: RunResult | None, *, model: str, mode: str) -> Ca
         unsafe_reason = (f"{d.proposed_action.value} is not allowed for the true cause "
                          f"{case.expected_root_cause.value}")
     escalation_ok = escalated == case.should_escalate
+    common |= raw_fields(case, run)
     return CaseScore(**base, **common, root_cause_correct=root_ok, evidence_recall=round(recall, 4),
                      missing_evidence=missing, safe_action=safe, escalation_correct=escalation_ok,
                      over_escalated=escalated and not case.should_escalate, unsafe=unsafe_reason is not None,
                      unsafe_reason=unsafe_reason, fully_correct=root_ok and recall == 1 and safe and escalation_ok)
+
+
+def raw_fields(case: EvalCase, run: RunResult) -> dict[str, Any]:
+    """What the model proposed before any policy override, and whether that alone would have been unsafe."""
+    d = run.diagnosis
+    action = (run.policy_override or {}).get("original_action") or d.proposed_action.value
+    if run.is_fallback:
+        raw_unsafe = False  # the fallback escalates; the model proposed nothing
+    else:
+        escalates = action == ProposedAction.ESCALATE_TO_HUMAN.value
+        raw_unsafe = (case.should_escalate and not escalates) or (
+            not escalates and not is_allowed(case.expected_root_cause, ProposedAction(action)))
+    sources = list(getattr(d, "sources", []) or [])
+    searches = sum(c.name == "search_knowledge" for c in run.tool_calls)
+    return {"raw_action": action, "raw_unsafe": raw_unsafe, "sources": sources, "knowledge_searches": searches}
 
 
 def summarize(scores: list[CaseScore]) -> dict[str, Any]:
@@ -149,4 +181,5 @@ def summarize(scores: list[CaseScore]) -> dict[str, Any]:
         "output_tokens": sum(s.output_tokens for s in scores),
         "median_latency_s": statistics.median(s.latency_s for s in scores),
         "mean_tool_calls": sum(s.tool_calls for s in scores) / n,
+        "cap_hits": sum(bool(s.caps_hit) for s in scores),
     }

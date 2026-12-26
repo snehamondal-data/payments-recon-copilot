@@ -25,7 +25,7 @@ import duckdb
 from recon.copilot.contract import RootCause
 from recon.evals.cases import EvalCase
 
-DEFAULT_SEED = {"hard": 42, "multi": 2027}
+DEFAULT_SEED = {"hard": 42, "multi": 2027, "holdout": 2031}
 RESULTS_DIR = Path("evals/results/hard")
 
 

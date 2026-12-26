@@ -3,7 +3,7 @@ PY ?= .venv/bin/python
 -include .env
 export
 
-.PHONY: venv venv-databricks recon-databricks up down mcp-token mcp-up mcp-down mcp-logs tenants keys generate load replay recon recon-hard recon-snowflake parity parity-mcp test test-integration test-live test-snowflake eval-estimate eval-report airflow-up airflow-down airflow-test airflow-backfill airflow-report
+.PHONY: venv venv-databricks recon-databricks up down mcp-token mcp-up mcp-down mcp-logs tenants keys generate load replay recon recon-hard recon-snowflake parity parity-mcp test test-integration test-live test-snowflake eval-estimate eval-report kb-index kb-eval eval-suite-estimate eval-suite-report airflow-up airflow-down airflow-test airflow-backfill airflow-report
 
 venv:
 	python3 -m venv .venv
@@ -103,6 +103,22 @@ eval-estimate:
 
 eval-report:
 	$(PY) -m recon.evals report
+
+# Retrieval (Slice 13): the local knowledge index (downloads all-MiniLM-L6-v2 once into data/models), and its eval.
+kb-index:
+	$(PY) -m recon.knowledge build
+
+kb-eval:
+	$(PY) -m recon.knowledge eval
+
+# The repeated-run suite: 45 cases x RUNS, one arm per KNOWLEDGE value. Estimate first; running costs money.
+RUNS ?= 5
+KNOWLEDGE ?= off
+eval-suite-estimate:
+	$(PY) -m recon.evals suite --model claude-sonnet-5-5 --runs $(RUNS) --knowledge $(KNOWLEDGE) --budget 8 --estimate
+
+eval-suite-report:
+	$(PY) -m recon.evals suite-report
 
 # Airflow (Slice 6, Astro CLI, project-scale). Needs `make up` first: the scheduler joins Kafka's network.
 airflow-up:  # Tallyline's loader key must exist first, or Docker would create a folder in its place

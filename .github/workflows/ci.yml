@@ -21,11 +21,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e '.[dev]'
+      - name: Cache the local embedding model
+        # search_knowledge's tests embed with all-MiniLM-L6-v2 (free, local). Downloaded once, then cached.
+        uses: actions/cache@v4
+        with:
+          path: data/models
+          key: fastembed-all-MiniLM-L6-v2-v1
       - name: Test count must not drop
         # Agents (and people) sometimes get to green by deleting or skipping tests. Fail if the
         # number of collected tests falls below the floor. Raise MIN_TESTS when you add tests.
         env:
-          MIN_TESTS: "437"
+          MIN_TESTS: "496"
         run: |
           n=$(python -m pytest --collect-only -q | tail -1 | grep -oE '^[0-9]+')
           echo "collected $n tests (floor $MIN_TESTS)"

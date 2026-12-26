@@ -1,6 +1,7 @@
 """The eval harness through the MCP backend (Slice 9e), with the scripted model: no API calls."""
 
 from recon.config import load_settings
+from recon.copilot.prompts import PROMPT_VERSION
 from recon.copilot.scripted import ScriptedInvestigator
 from recon.evals.runner import label, run_config
 
@@ -20,6 +21,6 @@ def test_scores_through_mcp_equal_in_process_and_land_in_their_own_file(recon_db
     strip = lambda scores: [{k: v for k, v in s.to_dict().items() if k not in VOLATILE} for s in scores]
     assert strip(runs["mcp"]) == strip(runs["inprocess"])
     files = sorted(p.name for p in (tmp_path / "r").glob("*.jsonl"))
-    assert files == [f"{label('claude-sonnet-5-5', 'standard', 'copilot-v2')}.jsonl",
-                     f"{label('claude-sonnet-5-5', 'standard', 'copilot-v2', 'mcp')}.jsonl"]
-    assert files[1].endswith("__copilot-v2__mcp.jsonl")
+    assert files == [f"{label('claude-sonnet-5-5', 'standard', PROMPT_VERSION)}.jsonl",
+                     f"{label('claude-sonnet-5-5', 'standard', PROMPT_VERSION, 'mcp')}.jsonl"]
+    assert files[1].endswith(f"__{PROMPT_VERSION}__mcp.jsonl")

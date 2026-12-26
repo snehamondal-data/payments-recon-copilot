@@ -8,7 +8,7 @@ from recon.generator.planted import plant_all
 from recon.generator.scenario import Scenario, ScenarioBuilder
 
 DEFAULT_TRANSACTIONS = 500
-SCENARIOS = ("standard", "hard", "multi")
+SCENARIOS = ("standard", "hard", "multi", "holdout")
 
 
 def build_scenario(seed: int = 42, as_of: date = date(2026, 10, 15),
@@ -22,10 +22,11 @@ def build_scenario(seed: int = 42, as_of: date = date(2026, 10, 15),
     builder.add_baseline(n_transactions)
     plant_all(builder)
     expectations = []
-    if scenario in ("hard", "multi"):
-        from recon.generator.hard import HARD_PLANTERS, MULTI_PLANTERS, plant_hard
+    if scenario in ("hard", "multi", "holdout"):
+        from recon.generator.hard import HARD_PLANTERS, HOLDOUT_PLANTERS, MULTI_PLANTERS, plant_hard
 
-        expectations = plant_hard(builder, HARD_PLANTERS if scenario == "hard" else MULTI_PLANTERS)
+        planters = {"hard": HARD_PLANTERS, "multi": MULTI_PLANTERS, "holdout": HOLDOUT_PLANTERS}[scenario]
+        expectations = plant_hard(builder, planters, held_out=scenario == "holdout")
     built = builder.build()
     built.hard_expectations, built.name = expectations, scenario
     return built

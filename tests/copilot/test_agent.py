@@ -345,3 +345,46 @@ def test_floor_can_be_switched_off_for_raw_measurements(wh):
     result = Copilot(client, wh, AgentConfig(escalation_floor=False)).diagnose(exception_id)
     assert not result.escalation_floor_active
     assert result.diagnosis.proposed_action == ProposedAction.POST_REFUND_JOURNAL
+
+
+# --- cap-hit logging (evaluation rigor): records which limit was hit, changes nothing ------------------
+
+def test_a_run_inside_every_limit_records_no_cap(wh, fee):
+    case, charge, evidence = fee
+    result, _ = run(wh, investigate(case, charge) + [submit(**good_submission(evidence))])
+    assert result.caps_hit == [] and not result.is_fallback
+
+
+def test_tool_budget_hit_is_logged_whether_or_not_the_run_recovers(wh, fee):
+    case, charge, evidence = fee
+    overrun, _ = run(wh, [call("get_exception", exception_id=case.exception_id)] * 20, max_tool_calls=8)
+    assert overrun.caps_hit == ["tool_budget"] and overrun.is_fallback
+    script = investigate(case, charge) + [call("get_exception", exception_id=case.exception_id),
+                                          submit(**good_submission(evidence))]
+    recovered, _ = run(wh, script, max_tool_calls=3)
+    assert recovered.caps_hit == ["tool_budget"] and not recovered.is_fallback
+
+
+def test_timeout_and_max_tokens_hits_are_logged(wh, fee):
+    case, charge, evidence = fee
+    clock = iter(range(0, 10_000, 40))
+    client = FakeModelClient(investigate(case, charge) + [submit(**good_submission(evidence))])
+    timed_out = Copilot(client, wh, AgentConfig(timeout_s=90), clock=lambda: next(clock)).diagnose(case.exception_id)
+    assert timed_out.caps_hit == ["timeout"]
+    truncated, _ = run(wh, [call("get_exception", exception_id=case.exception_id),
+                            FakeResponse([], stop_reason="max_tokens")])
+    assert truncated.caps_hit == ["max_tokens"]
+
+
+def test_caps_hit_is_in_the_audit_log(wh, fee, tmp_path):
+    from recon.copilot.store import CopilotStore
+
+    case, _, _ = fee
+    result, _ = run(wh, [call("get_exception", exception_id=case.exception_id)] * 20, max_tool_calls=8)
+    store = CopilotStore(tmp_path / "audit.duckdb")
+    try:
+        store.record_run(result)
+        payload = store.db.execute("SELECT payload FROM audit_log WHERE event_type = 'diagnosis'")[0][0]
+    finally:
+        store.close()
+    assert json.loads(payload)["caps_hit"] == ["tool_budget"]
