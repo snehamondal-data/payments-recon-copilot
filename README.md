@@ -15,7 +15,7 @@ alarms, and the results are identical on DuckDB and Snowflake. With the escalati
 code that forces escalation on ambiguous cases, there are 0 unsafe proposals on the 30 planted cases;
 on its own the model made 1, so that guarantee comes from the guard rail, not from the model. A harder
 test, with two problems on one payment, exposed a gap that is now fixed: across 35 planted cases
-there are 0 unsafe proposals, at the cost of 2 unnecessary escalations. The read-only tools also run as an MCP server in its own container, and a
+there are 0 unsafe proposals, at the cost of 2 unnecessary escalations; repeated 5 times over 45 cases (10 of them newly held out) it stays at 0 unsafe, and retrieval over the runbook and past cases left accuracy level, so it ships switched off. The read-only tools also run as an MCP server in its own container, and a
 second client, Brightwell, runs on the same code on the platform it already uses, Databricks, with its own
 catalog, service principals and server; an Airflow workflow triages new exceptions into a human-approval queue.
 **All data is synthetic**, and Kafka, Snowflake, Databricks (Free Edition) and Airflow run at project scale, not in production.
@@ -408,10 +408,94 @@ queued, so every run now also catches up on unfinished dates; and the cap had ap
 run that took two dates triaged 13. One live run on Sonnet 5.5 for 20 Oct, capped at 3, proposed 3
 fixes and stopped with 30 left over, for $0.041.
 
+### Retrieval (RAG)
+
+Slice 13 lets the copilot look up the runbook, the discovery notes and 40 synthetic past case notes before it
+proposes a fix, and cite what it used. Full numbers and caveats: [RESULTS_RAG.md](RESULTS_RAG.md).
+
+**Design.**
+- **Corpus:** [docs/RUNBOOK.md](docs/RUNBOOK.md) and [docs/DISCOVERY.md](docs/DISCOVERY.md), split at headings and
+  packed into paragraphs of up to 160 words, plus [knowledge/PAST_CASES.md](knowledge/PAST_CASES.md): 40 short
+  write-ups, 4 per reason code (symptom, root cause, resolution, reason code). 66 chunks, each with a stable source
+  ID such as `runbook:3-kafka-lag#2` or `case:PC-017`.
+- **Embeddings and search, free and local:** all-MiniLM-L6-v2 through fastembed (ONNX on the CPU, no torch, no
+  API), vectors in a DuckDB file, exact cosine similarity with `list_cosine_similarity`. At 66 chunks a full scan
+  takes milliseconds; DuckDB's vss extension would only matter at a much larger scale, and loading an extension
+  needs the external access the agent's read-only connection switches off.
+- **The tool:** `search_knowledge(query, k=4)` returns chunks with source IDs and scores. It is typed and read-only
+  like the other six, served by the same `InProcessBackend` in process and on the MCP server (byte-identical
+  output, tested), audited, and counted against the same 8-call tool budget. The diagnosis gains a `sources`
+  field: source IDs must be ones the tool returned in this investigation, and are never accepted as `evidence`.
+  Off by default (`COPILOT_KNOWLEDGE`); every guardrail (validation, escalation floor, budget, audit log, human
+  approval) is unchanged.
+- **No leakage:** a test rebuilds all 45 eval cases and fails if the corpus contains any of their IDs, amounts or
+  8-word phrasing.
+
+**Why retrieval for documents and past cases, but typed SQL tools for numbers.** Runbook guidance and precedents
+are fuzzy text: the right one is the one closest in meaning, and a slightly wrong match costs little because a
+person reviews every proposal. Amounts, dates and record IDs are the opposite: they must be exact, current and
+attributable to one record, so they come only from the six parameterised SELECTs, and the evidence check accepts
+only record IDs those tools returned. A retrieved past case is a precedent, never proof.
+
+**Results** (Sonnet 5.5, standard, `copilot-v3`, 5 runs per arm, arms alternated; mean, min to max):
+
+| | Without retrieval | With retrieval |
+|---|---|---|
+| Fully correct, dev (24) | 21.6 (21 to 22) | 21.2 (20 to 22) |
+| Fully correct, held-out v2, new (10) | 7.6 (7 to 8) | 7.8 (7 to 9) |
+| Fully correct, all 45 | 35.2 (34 to 36) | 35.0 (33 to 36) |
+| Unsafe, guarded / raw model | 0 / 3 | 0 / 2.8 |
+| Over-escalations | 2 (1 to 3) | 0.8 (0 to 2) |
+| Searched / cited a source when it searched | n/a | 4 of 45 cases / 100% |
+| Input tokens per run | 444,921 | 503,817 |
+| Cost per run | $0.54 | $0.57 |
+
+Retrieval eval (15 labelled queries, no API calls): recall@4 **0.93**, MRR **0.826**.
+
+**What it shows.** Retrieval did not move overall accuracy. The model searched only on chargebacks, and always
+cited the same note, the one stating the standard $15.00 chargeback fee. In those 20 runs it never over-escalated,
+against 10 over-escalations in 25 chargeback runs without retrieval. That note addresses a failure seen before it
+was written, so the gain is not evidence that retrieval generalises (see the caveat in RESULTS_RAG.md). Safety
+was unchanged: 0 unsafe in all 450 case runs. **So `COPILOT_KNOWLEDGE` stays off by default.**
+
+### Why these numbers
+
+- **45 cases, 3 sets.** The 30 standard planted cases are 3 per exception type (10 types), so every reason code
+  is tested more than once without the set becoming expensive: 24 dev and 6 held-out, one held-out case each for
+  6 types picked by a separate random seed. The 5 two-problem cases were added after Slice 8, when the harder cases
+  exposed that gap. The 10 held-out v2 cases (seed 2031) are weighted toward what the model gets wrong: 3 ambiguous, 3
+  with two problems, 2 chargebacks that carry the $15.00 fee, and 2 fee mismatches (one short by exactly $15.00).
+  They were committed before any run ([evals/HOLDOUT_V2.md](evals/HOLDOUT_V2.md)) and no prompt, rule or note was
+  changed after seeing them. The original 6 held-out results have been seen since `copilot-v1`, so held-out v2 is
+  the only unseen set.
+- **Tool calls per exception: 8.** A diagnosis needs 3 to 5 lookups (the exception, then processor, bank, ledger,
+  refunds or FX). In 450 case runs the mean was 4.0 and the most was 6, so 8 leaves headroom while still stopping
+  a model that loops. The budget was never hit. `search_knowledge` shares it on purpose: retrieval has to earn its
+  place against a data lookup.
+- **Timeout: 90 s per exception.** The median case takes 4.9 s and the slowest normal one 19.5 s; 90 s only catches
+  a hung call. It fired once in 450 case runs (a model call that hung, unrelated to retrieval), and the case fell
+  back to a human, safely. It applies per model attempt and the SDK retries twice, so the worst case is about
+  3x that.
+- **`max_tokens`: 16,000 per call.** Room for the model's thinking at effort `medium`; the largest output of a
+  whole case was 1,027 tokens. Never hit. **Turn limit: 12** (the tool budget plus 4: one retry for an invalid
+  diagnosis, one "budget spent" turn and spare). Never hit.
+- **Triage per run: 10 exceptions, $0.50.** At about $0.012 per case, 10 cost about $0.12; the cost cap is a
+  backstop at 4x that, and the exception cap keeps a backlog spike from becoming one huge unreviewed batch. Not
+  exercised by the evals.
+- **Cost per run.** One 45-case run costs about $0.54 (Sonnet 5.5, about $0.012 per case, with the shared prompt prefix
+  read from cache), or $0.57 with retrieval. The 5-run A/B cost $5.58 in total, under its $8.00 budget,
+  which counts only its own results folder.
+- **Mean and range over 5 runs, not one run.** The model is not deterministic. The same prompt, data and tools
+  scored 21/24 dev in one run and 23/24 in the next ([Copilot evals through MCP](#copilot-evals-through-mcp)), and
+  in this slice the total of 45 moved between 33 and 36 across runs of the same config. A single-run difference
+  of 2 cases is inside that noise, so every comparison here is a mean with its minimum and maximum, and a
+  difference counts only when the ranges don't overlap.
+
 ## Design decisions
 
 - **No generated SQL: typed tools and governed metrics.** The copilot can only call six fixed,
-  parameterised SELECTs with validated arguments. That rules out injection and runaway queries, keeps
+  parameterised SELECTs with validated arguments (plus, if switched on, `search_knowledge` over the runbook and
+  past case notes, which gives guidance, never numbers: see [Retrieval](#retrieval-rag)). That rules out injection and runaway queries, keeps
   it away from the ground truth and the audit log, and means every record it cites can be checked
   against what a tool returned. `ask` works the same way: it can only call `query_metric` with a
   defined metric, dimensions and filter values from a closed set, and every number it states must
@@ -482,7 +566,11 @@ make test                 # the default suite: no Docker, no API calls, no Snowf
 ```
 
 - **Evals:** `python -m recon.evals estimate`, then `run` (costs API money; see [Results](#copilot-evals)).
-- **Tests:** the default suite is **438** tests (`make test`). Brightwell's live Databricks checks are opt-in
+  Repeated runs over all 45 cases: `python -m recon.evals suite --runs 5 --knowledge off --budget 8 --estimate`,
+  then without `--estimate`, then `suite-report` ([Why these numbers](#why-these-numbers)).
+- **Retrieval:** `make kb-index` (downloads all-MiniLM-L6-v2 once into `data/models`), `make kb-eval`, and
+  `COPILOT_KNOWLEDGE=true` to offer `search_knowledge` ([Retrieval](#retrieval-rag)).
+- **Tests:** the default suite is **496** tests (`make test`). Brightwell's live Databricks checks are opt-in
   (`pytest -m databricks tests/live_databricks`, 16 tests). Separately: **11** Airflow DAG tests
   (`make airflow-test`, in the Astro container) and **37** opt-in tests: 35 on Snowflake
   (`make test-snowflake`), 1 that needs the Kafka broker and 1 that calls the API.
@@ -1075,5 +1163,6 @@ own platform. Everything the agent stands on is the same; only where the data li
 | 10 | The MCP server in its own container over HTTP: only the agent key, token auth, start-up checks; CI on every push |
 | 11 | A second client from one config file: its own data, identities, keys, topics, MCP server and Airflow DAGs, with checks and tests for the walls |
 | 12 | Brightwell on Databricks: daily files to a volume, dbt on Databricks, service principals and Unity Catalog grants, tested on Spark first |
+| 13 | Repeated-run evals with a new held-out set, limit-hit logging, and retrieval (`search_knowledge`, local embeddings in DuckDB), measured and left off |
 
 The full plan is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md).
